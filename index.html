@@ -5039,25 +5039,40 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                     const lz = labelZone(line);
                     return { lz, outer: lz.filter(item => item.x <= outerX + 8), inner: lz.filter(item => item.x > outerX + 8), hasValue: line.items.length > lz.length };
                 };
+                // Nhãn nhóm (ô gộp) của các dòng con. Loại đầu nhóm:
+                //  'unit' : dòng có nhãn + cột đơn vị + giá trị (vd. "Cooling capacity | Btu/h | 7,500" — ô gộp nằm giữa kcal/h · Btu/h · kW)
+                //  'pure' : dòng chỉ có nhãn, không có giá trị (vd. "Power input", "Cooling")
+                //  'outer': dòng có nhãn ở lề ngoài + giá trị
                 const groupHeadCache = new Map();
-                const groupHeadText = i => {
+                const groupHeadInfo = i => {
                     if (groupHeadCache.has(i)) return groupHeadCache.get(i);
                     const sp = splitLabel(lines[i]);
-                    const isHead = sp.outer.length > 0 && (!sp.hasValue || sp.inner.some(item => !isUnitText(item.text)) || (sp.inner.length > 0 && sp.inner.every(item => isUnitText(item.text))));
-                    const text = isHead ? sp.outer.map(item => item.text).join(' ').replace(/\s+/g, ' ').trim() : '';
-                    groupHeadCache.set(i, text);
-                    return text;
+                    const words = sp.lz.filter(item => !isUnitText(item.text));
+                    const hasUnit = sp.lz.some(item => isUnitText(item.text));
+                    let kind = '';
+                    if (words.length && !/^[\d(]/.test(words[0].text)) {
+                        if (!sp.hasValue) kind = 'pure';
+                        else if (hasUnit && sp.outer.length) kind = 'unit';
+                        else if (sp.outer.length) kind = 'outer';
+                    }
+                    const info = { kind, text: kind ? words.map(item => item.text).join(' ').replace(/\s+/g, ' ').trim() : '' };
+                    groupHeadCache.set(i, info);
+                    return info;
                 };
-                const findGroupHead = idx => {
+                const findGroupHead = (idx, unitOnly) => {
+                    const prio = unitOnly ? { unit: 0, pure: 1, outer: 2 } : { pure: 0, unit: 1, outer: 2 };
+                    let best = null;
                     for (let d = 1; d <= 4; d++) {
                         for (const j of [idx - d, idx + d]) {
                             if (j < 0 || j >= lines.length || j === h) continue;
                             if (Math.abs(lines[j].y - lines[idx].y) > 90) continue;
-                            const text = groupHeadText(j);
-                            if (text) return text;
+                            const info = groupHeadInfo(j);
+                            if (!info.kind) continue;
+                            const score = Math.round(Math.abs(lines[j].y - lines[idx].y) / 3) * 10 + prio[info.kind];   // gần nhất trước, cùng khoảng cách thì theo loại đầu nhóm
+                            if (!best || score < best.score) best = { score, text: info.text };
                         }
                     }
-                    return '';
+                    return best ? best.text : '';
                 };
 
                 // Tạo 1 dòng kết quả từ 1 dòng chữ (dùng cho cả phần phía trên và phía dưới dòng tên model)
@@ -5073,9 +5088,9 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                     let groupText = '';
                     if (lineIdx !== undefined) {
                         const sp = splitLabel(line);
-                        if (!sp.outer.length && sp.inner.length) groupText = findGroupHead(lineIdx);
+                        if (!sp.outer.length && sp.inner.length) groupText = findGroupHead(lineIdx, sp.inner.every(item => isUnitText(item.text)));
                     }
-                    const label = groupText ? `${groupText} ${ownLabel}` : ownLabel;
+                    const label = (groupText ? `${groupText} ${ownLabel}` : ownLabel).replace(/^((★|H)\s?\d\s*)+/, '').trim();
                     const valueItems = line.items.filter(item => !labelItems.includes(item));
                     const colItems = assignPdfSpecColumns(valueItems, bounds, avgW);
                     const valueBoxes = [];
@@ -5147,6 +5162,11 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                             });
                             continue;
                         }
+                        // Mã linh kiện (quạt DFH03B1VB, máy nén, bo mạch...) không cùng họ với model đang tìm -> chỉ là 1 dòng thông số, đọc tiếp
+                        const fam = t => (compactModelCode(t).match(/^[a-z]+/) || [''])[0];
+                        const wantFams = new Set(blockModels.map(fam));
+                        const isNewTable = foreign.some(item => wantFams.has(fam(pdfSpecAnyModelToken(item.text))));
+                        if (!isNewTable) { const built = makeRow(line, r); if (built) downRows.push(built); continue; }
                         break;
                     }
                     const built = makeRow(line, r);
