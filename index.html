@@ -4476,9 +4476,9 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                     }))
                 }) - 1;
 
-                let headerThs = `<th style="min-width:170px; background:#263c2f; color:#81c784; position:sticky; left:0; z-index:2;">THÔNG SỐ KỸ THUẬT</th>`;
+                let headerThs = `<th style="min-width:170px; max-width:280px; background:#263c2f; color:#81c784; position:sticky; left:0; top:0; z-index:3;">THÔNG SỐ KỸ THUẬT</th>`;
                 cols.forEach(c => {
-                    headerThs += `<th style="text-align:center; color:#ffe066; font-size:13px; min-width:130px; background:#1e3d2a;">${esc(c.name)}<div style="font-size:10px; color:#9ccc9c; font-weight:normal;">có ${c.covered}/${activeParams.length} thông số</div>${c.note ? `<div style="font-size:10px; color:${String(c.note).startsWith('⚠️') ? '#ffb74d' : '#9ccc9c'}; font-weight:normal; white-space:normal;">${esc(c.note)}</div>` : ''}</th>`;
+                    headerThs += `<th style="text-align:center; color:#ffe066; font-size:13px; min-width:130px; max-width:260px; background:#1e3d2a; position:sticky; top:0; z-index:2;">${esc(c.name)}<div style="font-size:10px; color:#9ccc9c; font-weight:normal;">có ${c.covered}/${activeParams.length} thông số</div>${c.note ? `<div style="font-size:10px; color:${String(c.note).startsWith('⚠️') ? '#ffb74d' : '#9ccc9c'}; font-weight:normal; white-space:normal;">${esc(c.note)}</div>` : ''}</th>`;
                 });
 
                 let bodyRows = '';
@@ -4491,11 +4491,11 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                   grp.labels.forEach(lbl => {
                     const rowBg = (rIdx % 2 === 0) ? '#1a261e' : '#223328';
                     const li = labels.indexOf(lbl);
-                    bodyRows += `<tr data-xg="${gKey}"><td style="font-weight:600; color:#ddd; background:${rowBg}; position:sticky; left:0; z-index:1; white-space:nowrap;">${esc(stripSideTag(lbl))} <button class="btn-card" title="Xóa dòng này khỏi bảng và file Excel" style="background:#8b3030;color:white;padding:2px 6px;margin-left:4px;" onclick="deleteExcelSpecRow(${tIdx}, ${li}, this)">✖</button></td>`;
+                    bodyRows += `<tr data-xg="${gKey}"><td title="${esc(stripSideTag(lbl))}" style="font-weight:600; color:#ddd; background:${rowBg}; position:sticky; left:0; z-index:1; white-space:normal; min-width:170px; max-width:280px; word-break:break-word; line-height:1.35;"><span style="display:inline-block; max-width:250px; vertical-align:middle;">${esc(stripSideTag(lbl))}</span> <button class="btn-card" title="Xóa dòng này khỏi bảng và file Excel" style="background:#8b3030;color:white;padding:2px 6px;margin-left:4px;" onclick="deleteExcelSpecRow(${tIdx}, ${li}, this)">✖</button></td>`;
                     cols.forEach(c => {
                         const cell = c.values[lbl];
                         const tag = (cell && showSrcTag) ? `<sup class="pdf-spec-note" title="${esc(cell.src)}${cell.idx !== undefined ? ' — bấm để xem đúng ô trong tài liệu' : ''}" ${cell.idx !== undefined ? `onclick="openExcelSpecCell(${cell.idx}, ${cell.row}, ${cell.col})"` : ''}>[${srcNo(cell.src)}]</sup>` : '';
-                        bodyRows += `<td style="text-align:center; font-family:Consolas, monospace; font-weight:bold; color:${cell ? '#fff' : '#d9534f'}; background:${rowBg};">${cell ? esc(cleanSpecValue(cell.v)) + tag : '-'}</td>`;
+                        bodyRows += `<td style="text-align:center; font-family:Consolas, monospace; font-weight:bold; color:${cell ? '#fff' : '#d9534f'}; background:${rowBg}; white-space:normal; word-break:break-word;"><div style="max-width:240px; margin:0 auto;">${cell ? esc(cleanSpecValue(cell.v)) + tag : '-'}</div></td>`;
                     });
                     bodyRows += `</tr>`;
                     rIdx++;
@@ -4508,10 +4508,14 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                 card.innerHTML = `
                     <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
                         <span style="color:#4CAF50; font-weight:bold; font-size:13px;">${title}</span>
-                        <button class="btn-card" style="background:#217346; color:#fff; font-weight:bold; padding:6px 14px; cursor:pointer; white-space:nowrap;" onclick="exportSpecTable(${tIdx})">📥 Xuất Excel</button>
+                        <span style="display:flex; gap:6px;">
+                            <button class="btn-card" style="background:#3a6ea5; color:#fff; font-weight:bold; padding:6px 14px; cursor:pointer; white-space:nowrap;" title="Mở bảng toàn màn hình (phím Esc để đóng)" onclick="openSpecTablePopup(this)">⛶ Phóng to</button>
+                            <button class="btn-card" style="background:#8a5a12; color:#fff; font-weight:bold; padding:6px 14px; cursor:pointer; white-space:nowrap;" title="Gộp toàn bộ thông số của mỗi model vào 1 ô (giống cột Thông số kỹ thuật trong hồ sơ) để copy/dán vào Excel" onclick="openSpecOneCell(${tIdx})">📝 Spec 1 ô</button>
+                            <button class="btn-card" style="background:#217346; color:#fff; font-weight:bold; padding:6px 14px; cursor:pointer; white-space:nowrap;" onclick="exportSpecTable(${tIdx})">📥 Xuất Excel</button>
+                        </span>
                     </div>
                     ${subtitle ? `<div style="font-size:11px; color:#aaa; margin-bottom:8px; word-break:break-all;">${subtitle}</div>` : ''}
-                    <div style="overflow-x:auto; max-width:100%; border:1px solid #334d3d; border-radius:4px;">
+                    <div class="spec-table-wrap" style="overflow-x:auto; max-width:100%; border:1px solid #334d3d; border-radius:4px;">
                         <table class="excel-table" style="width:max-content; min-width:100%; margin:0;">
                             <thead><tr>${headerThs}</tr></thead>
                             <tbody>${bodyRows}</tbody>
@@ -6746,5 +6750,141 @@ async function pdfPageHasOcr() { return false; }
         initPanAndZoom();
         initDoubleClickCopy();
     </script>
+<style>#specPopup .onecell-table td, #specPopup .onecell-table th { width:auto; }</style>
+<div id="specPopup" style="display:none; position:fixed; inset:0; z-index:99999; background:rgba(0,0,0,.72); padding:18px;">
+  <div style="background:#16211a; border:1px solid #4CAF50; border-radius:8px; height:100%; display:flex; flex-direction:column; box-shadow:0 8px 40px rgba(0,0,0,.6);">
+    <div style="display:flex; align-items:center; gap:8px; padding:8px 12px; border-bottom:1px solid #334d3d;">
+      <b id="specPopupTitle" style="color:#4CAF50; font-size:14px; flex:1;">📊 BẢNG TỔNG HỢP</b>
+      <span style="color:#888; font-size:11px;">Cuộn ngang/dọc để xem · Ctrl + lăn chuột để phóng to/thu nhỏ chữ</span>
+      <button id="specPopupExport" class="btn-card" style="background:#217346; color:#fff; font-weight:bold; padding:6px 14px; cursor:pointer;">📥 Xuất Excel</button>
+      <button class="btn-card" style="background:#8b3030; color:#fff; font-weight:bold; padding:6px 14px; cursor:pointer;" onclick="closeSpecTablePopup()">✖ Đóng (Esc)</button>
+    </div>
+    <div id="specPopupBody" style="flex:1; overflow:auto; padding:0;"></div>
+  </div>
+</div>
+<script>
+  let _specPopupState = null;
+  function openSpecTablePopup(btn) {
+    const card = btn.closest('.excel-card');
+    const wrap = card && card.querySelector('.spec-table-wrap');
+    if (!wrap) return;
+    closeSpecTablePopup();
+    const ph = document.createElement('div');
+    ph.className = 'spec-popup-placeholder';
+    ph.style.cssText = 'padding:14px; color:#888; font-size:12px; border:1px dashed #334d3d; border-radius:4px; text-align:center;';
+    ph.textContent = 'Bảng đang mở ở cửa sổ phóng to (bấm Esc để đóng).';
+    wrap.parentNode.insertBefore(ph, wrap);
+    const body = document.getElementById('specPopupBody');
+    const old = { overflowX: wrap.style.overflowX, overflow: wrap.style.overflow, border: wrap.style.border, maxWidth: wrap.style.maxWidth };
+    wrap.style.overflow = 'visible'; wrap.style.border = 'none'; wrap.style.maxWidth = 'none';
+    body.appendChild(wrap);
+    const titleEl = card.querySelector('span[style*="color:#4CAF50"]');
+    document.getElementById('specPopupTitle').textContent = titleEl ? titleEl.textContent : '📊 BẢNG TỔNG HỢP';
+    const exportBtn = [...card.querySelectorAll('button')].find(b => (b.getAttribute('onclick') || '').startsWith('exportSpecTable'));
+    document.getElementById('specPopupExport').onclick = () => { if (exportBtn) exportBtn.click(); };
+    _specPopupState = { wrap, ph, old, scroll: window.scrollY };
+    document.getElementById('specPopup').style.display = 'block';
+    document.body.style.overflow = 'hidden';
+    body.scrollTop = 0; body.scrollLeft = 0;
+  }
+  function closeSpecTablePopup() {
+    if (!_specPopupState) return;
+    if (_specPopupState.mode === 'onecell') {
+      document.getElementById('specPopupBody').innerHTML = '';
+    } else {
+      const { wrap, ph, old } = _specPopupState;
+      Object.assign(wrap.style, old);
+      if (ph.parentNode) { ph.parentNode.insertBefore(wrap, ph); ph.remove(); }
+    }
+    _specPopupState = null;
+    document.getElementById('specPopup').style.display = 'none';
+    document.body.style.overflow = '';
+  }
+  // ===== SPEC 1 Ô: mỗi model 1 ô, mỗi thông số 1 dòng "Tên: giá trị" =====
+  let _oneCellRows = [];
+  function specOneCellRows(tIdx) {
+    const t = (window.latestSpecTables || [])[tIdx];
+    if (!t) return [];
+    return t.columns.map(c => {
+      const byLabel = new Map(c.params.map(p => [p.label, p.value]));
+      const lines = [];
+      t.labels.forEach(l => {
+        if (!byLabel.has(l)) return;
+        const v = String(cleanSpecValue(byLabel.get(l)) ?? '').replace(/\s*\n\s*/g, ' ').trim();
+        if (v) lines.push(`${stripSideTag(l).trim()}: ${v}`);
+      });
+      return { model: c.name, text: lines.join('\n') };
+    });
+  }
+  function openSpecOneCell(tIdx) {
+    closeSpecTablePopup();
+    _oneCellRows = specOneCellRows(tIdx);
+    if (!_oneCellRows.length) return;
+    const t = window.latestSpecTables[tIdx];
+    const body = document.getElementById('specPopupBody');
+    const rowsHtml = _oneCellRows.map((r, i) => `
+      <tr>
+        <td style="text-align:center; color:#aaa; width:40px;">${i + 1}</td>
+        <td style="color:#ffe066; white-space:nowrap; width:150px;">${escapeHtml(r.model)}</td>
+        <td><div class="onecell-text" contenteditable="true" spellcheck="false" data-i="${i}" style="white-space:pre-wrap; font-family:'Times New Roman', serif; font-size:14px; font-weight:normal; color:#fff; line-height:1.45; outline:none; min-height:20px;">${escapeHtml(r.text || '(không có thông số)')}</div></td>
+        <td style="width:70px; text-align:center;"><button class="btn-card" style="background:#3a6ea5; color:#fff; padding:4px 10px; cursor:pointer;" onclick="copyOneCell(${i}, this)">📋 Copy</button></td>
+      </tr>`).join('');
+    body.innerHTML = `
+      <div style="padding:10px 12px; display:flex; flex-wrap:wrap; gap:8px; align-items:center; border-bottom:1px solid #334d3d; position:sticky; top:0; background:#16211a; z-index:2;">
+        <button class="btn-card" style="background:#8a5a12; color:#fff; font-weight:bold; padding:6px 14px; cursor:pointer;" onclick="copyOneCellColumn(false, this)">📋 Copy cột thông số</button>
+        <button class="btn-card" style="background:#5c4a8a; color:#fff; font-weight:bold; padding:6px 14px; cursor:pointer;" onclick="copyOneCellColumn(true, this)">📋 Copy Model + thông số</button>
+        <button class="btn-card" style="background:#217346; color:#fff; font-weight:bold; padding:6px 14px; cursor:pointer;" onclick="exportOneCellExcel()">📥 Xuất Excel (1 ô)</button>
+        <span style="color:#9ccc9c; font-size:12px;">Thứ tự giống danh sách model đã chọn → bấm "Copy cột thông số", rồi vào Excel chọn ô đầu tiên của cột CHECK và Ctrl+V. Có thể sửa chữ trực tiếp trong ô trước khi copy.</span>
+      </div>
+      <table class="excel-table onecell-table" style="width:100%; margin:0; table-layout:fixed;"><colgroup><col style="width:50px"><col style="width:160px"><col><col style="width:100px"></colgroup><tbody>${rowsHtml}</tbody></table>`;
+    body.querySelectorAll('.onecell-text').forEach(el => el.addEventListener('input', () => {
+      const i = +el.dataset.i; if (_oneCellRows[i]) _oneCellRows[i].text = el.innerText.replace(/\n+$/, '');
+    }));
+    document.getElementById('specPopupTitle').textContent = '📝 SPEC GỘP 1 Ô — ' + (t.title || '').replace(/^📊\s*/, '');
+    document.getElementById('specPopupExport').onclick = exportOneCellExcel;
+    _specPopupState = { mode: 'onecell' };
+    document.getElementById('specPopup').style.display = 'block';
+    document.body.style.overflow = 'hidden';
+    body.scrollTop = 0;
+  }
+  function _excelCell(text) {   // ô có xuống dòng phải bọc trong "..." để Excel giữ nguyên trong 1 ô
+    const s = String(text || '').replace(/\r/g, '');
+    return /[\n\t"]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  }
+  async function _copyText(text, btn) {
+    let ok = false;
+    try { await navigator.clipboard.writeText(text); ok = true; } catch (e) {
+      const ta = document.createElement('textarea'); ta.value = text; ta.style.cssText = 'position:fixed; left:-9999px;';
+      document.body.appendChild(ta); ta.select(); try { ok = document.execCommand('copy'); } catch (e2) {} ta.remove();
+    }
+    if (btn) { const old = btn.innerText; btn.innerText = ok ? '✅ Đã copy' : '❌ Lỗi copy'; setTimeout(() => btn.innerText = old, 1500); }
+  }
+  function copyOneCell(i, btn) { const r = _oneCellRows[i]; if (r) _copyText(_excelCell(r.text), btn); }
+  function copyOneCellColumn(withModel, btn) {
+    const tsv = _oneCellRows.map(r => (withModel ? _excelCell(r.model) + '\t' : '') + _excelCell(r.text)).join('\r\n');
+    _copyText(tsv, btn);
+  }
+  function exportOneCellExcel() {
+    if (!_oneCellRows.length || typeof XLSX === 'undefined') return;
+    const border = { top: { style: 'thin' }, bottom: { style: 'thin' }, left: { style: 'thin' }, right: { style: 'thin' } };
+    const head = { font: { bold: true, name: 'Times New Roman', sz: 12 }, fill: { fgColor: { rgb: 'BDD7EE' } }, alignment: { horizontal: 'center', vertical: 'center', wrapText: true }, border };
+    const cellS = { font: { name: 'Times New Roman', sz: 12 }, alignment: { vertical: 'top', wrapText: true }, border };
+    const aoa = [['STT', 'Model', 'Thông số kỹ thuật']].concat(_oneCellRows.map((r, i) => [i + 1, r.model, r.text]));
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    aoa.forEach((row, ri) => row.forEach((_, ci) => {
+      const ref = XLSX.utils.encode_cell({ r: ri, c: ci });
+      if (ws[ref]) ws[ref].s = ri === 0 ? head : Object.assign({}, cellS, ci < 2 ? { alignment: { vertical: 'center', horizontal: 'center', wrapText: true } } : {});
+    }));
+    ws['!cols'] = [{ wch: 6 }, { wch: 18 }, { wch: 80 }];
+    ws['!rows'] = aoa.map((row, ri) => ({ hpt: ri === 0 ? 22 : Math.max(20, String(row[2]).split('\n').length * 16 + 4) }));
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Spec 1 o');
+    const d = new Date(), pad = n => String(n).padStart(2, '0');
+    XLSX.writeFile(wb, `Spec_1_o_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}.xlsx`);
+  }
+
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && _specPopupState) { e.preventDefault(); closeSpecTablePopup(); } });
+  document.getElementById('specPopup').addEventListener('mousedown', e => { if (e.target.id === 'specPopup') closeSpecTablePopup(); });
+</script>
 </body>
 </html>
