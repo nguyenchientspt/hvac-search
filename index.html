@@ -166,6 +166,16 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
         .param-item input[type="checkbox"] { cursor: pointer; accent-color: var(--accent); }
         .btn-del-param { background: transparent; color: #777; border: none; font-size: 11px; cursor: pointer; padding: 2px 6px; border-radius: 3px; }
         .btn-del-param:hover { color: #fff; background: #d9534f; }
+        .param-drag { cursor: grab; color: #666; font-size: 13px; padding: 0 4px 0 2px; user-select: none; line-height: 1; }
+        .param-drag:hover { color: #5bc0be; }
+        .param-item.dragging { opacity: .35; }
+        .param-item.drop-before { box-shadow: inset 0 2px 0 #5bc0be; }
+        .param-item.drop-after { box-shadow: inset 0 -2px 0 #5bc0be; }
+        .btn-mv-param, .btn-key-param { background: transparent; color: #777; border: none; font-size: 10px; cursor: pointer; padding: 2px 3px; border-radius: 3px; }
+        .btn-mv-param:hover, .btn-key-param:hover { color: #fff; background: #3a6ea5; }
+        .param-item .btn-mv-param, .param-item .btn-key-param { opacity: 0; }
+        .param-item:hover .btn-mv-param, .param-item:hover .btn-key-param, .param-item:focus-within .btn-mv-param { opacity: 1; }
+        .param-list-container { resize: vertical; min-height: 100px; }
 
         /* Tách thông số Dàn lạnh / Dàn nóng */
         .side-panel { border-radius: 6px; padding: 6px; border: 1px solid var(--border); }
@@ -455,7 +465,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                 <button type="button" class="btn-card" style="align-self:flex-start;margin-top:2px;background:#315a84;color:#fff;" onclick="openBulkModelEntry()">📋 Dán nhiều model từ Excel</button>
 
                 <!-- DANH SÁCH MODEL ĐÃ THÊM -->
-                <div id="searchModelListBox" style="display: flex; flex-direction: column; gap: 3px; margin-top: 6px; max-height: 112px; overflow-y: auto; background: #1e1e1e; border: 1px solid var(--border); border-radius: 4px; padding: 3px;">
+                <div id="searchModelListBox" style="display: flex; flex-direction: column; gap: 3px; margin-top: 6px; max-height: 112px; overflow-y: auto; resize: vertical; background: #1e1e1e; border: 1px solid var(--border); border-radius: 4px; padding: 3px;">
                     <div style="color: #666; font-size: 11px; text-align: center; padding: 6px;">Chưa có model (Gõ rồi bấm Thêm +)</div>
                 </div>
             </div>
@@ -730,18 +740,80 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                 userSpecParams.filter(p => p.side === side).forEach(p => {
                     const checkStr = p.checked ? "checked" : "";
                     const delBtnHtml = p.deletable !== false ? `<button class="btn-del-param" onclick="deleteParam('${p.id}')">✖</button>` : "";
+                    const extraKeys = (p.keys || []).filter(k => normalizeExcelSearchText(k) !== normalizeExcelSearchText(p.name));
                     htmlContent += `
-                    <div class="param-item">
-                        <label class="param-label" title="${escA(p.name)}">
+                    <div class="param-item" draggable="true" data-pid="${escA(p.id)}" data-side="${side}">
+                        <span class="param-drag" title="Kéo để đổi thứ tự">⋮⋮</span>
+                        <label class="param-label" title="${escA(p.name)}${extraKeys.length ? '\nTừ khóa: ' + escA(extraKeys.join(', ')) : ''}">
                             <input type="checkbox" id="chk_${p.id}" ${checkStr} onchange="updateParamState('${p.id}', this.checked)">
                             ${escA(p.name)}
                         </label>
+                        <button class="btn-mv-param" title="Lên" onclick="moveParam('${p.id}', -1)">▲</button>
+                        <button class="btn-mv-param" title="Xuống" onclick="moveParam('${p.id}', 1)">▼</button>
+                        <button class="btn-key-param" title="Từ khóa nhận dạng dòng trong file (vd. thêm: giới hạn hoạt động)" onclick="editParamKeys('${p.id}')">🔑</button>
                         ${delBtnHtml}
                     </div>`;
                 });
                 const container = document.getElementById("listParams" + side);
-                if (container) container.innerHTML = htmlContent;
+                if (container) { const st = container.scrollTop; container.innerHTML = htmlContent; container.scrollTop = st; bindParamDrag(container); }
             });
+        }
+
+        // Đổi thứ tự trong cùng 1 dàn (thứ tự này = thứ tự dòng trong bảng tổng hợp, Spec 1 ô và file Excel)
+        function moveParamTo(dragId, targetId, after) {
+            const from = userSpecParams.findIndex(p => p.id === dragId);
+            const tgt = userSpecParams.find(p => p.id === targetId);
+            if (from < 0 || !tgt || dragId === targetId || userSpecParams[from].side !== tgt.side) return;
+            const [item] = userSpecParams.splice(from, 1);
+            let to = userSpecParams.indexOf(tgt) + (after ? 1 : 0);
+            userSpecParams.splice(to, 0, item);
+            saveDataToLocalStorage(); renderParamsUI(); reExtractIfExcelTabOpen();
+        }
+        function moveParam(pid, dir) {
+            const p = userSpecParams.find(x => x.id === pid); if (!p) return;
+            const same = userSpecParams.filter(x => x.side === p.side);
+            const i = same.indexOf(p), j = i + dir;
+            if (j < 0 || j >= same.length) return;
+            moveParamTo(pid, same[j].id, dir > 0);
+        }
+        function bindParamDrag(container) {
+            if (container._dragBound) return;
+            container._dragBound = true;
+            let dragId = null;
+            const clear = () => container.querySelectorAll('.drop-before,.drop-after').forEach(el => el.classList.remove('drop-before', 'drop-after'));
+            container.addEventListener('dragstart', e => {
+                const it = e.target.closest && e.target.closest('.param-item'); if (!it) return;
+                dragId = it.dataset.pid; it.classList.add('dragging');
+                e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', dragId); } catch (x) {}
+            });
+            container.addEventListener('dragend', e => { container.querySelectorAll('.dragging').forEach(el => el.classList.remove('dragging')); clear(); dragId = null; });
+            container.addEventListener('dragover', e => {
+                if (!dragId) return;
+                const it = e.target.closest && e.target.closest('.param-item'); if (!it) return;
+                e.preventDefault(); clear();
+                const r = it.getBoundingClientRect();
+                it.classList.add(e.clientY > r.top + r.height / 2 ? 'drop-after' : 'drop-before');
+                // tự cuộn khi kéo gần mép
+                const cr = container.getBoundingClientRect();
+                if (e.clientY < cr.top + 20) container.scrollTop -= 8; else if (e.clientY > cr.bottom - 20) container.scrollTop += 8;
+            });
+            container.addEventListener('drop', e => {
+                const it = e.target.closest && e.target.closest('.param-item'); if (!it || !dragId) return;
+                e.preventDefault();
+                const r = it.getBoundingClientRect();
+                const id = dragId; dragId = null; clear();
+                moveParamTo(id, it.dataset.pid, e.clientY > r.top + r.height / 2);
+            });
+        }
+        // Sửa từ khóa nhận dạng của 1 tiêu chí (áp dụng cho dàn đang sửa)
+        function editParamKeys(pid) {
+            const p = userSpecParams.find(x => x.id === pid); if (!p) return;
+            const cur = (p.keys || []).join(', ');
+            const val = prompt(`Từ khóa để nhận dạng dòng "${p.name}" trong file (cách nhau bằng dấu phẩy).\nVd: dải hoạt động, giới hạn hoạt động, operating range`, cur);
+            if (val === null) return;
+            const keys = [...new Set(val.split(/[,;\n]/).map(x => x.trim()).filter(Boolean))];
+            p.keys = keys.length ? keys : [p.name];
+            saveDataToLocalStorage(); renderParamsUI(); refreshAutocompleteSuggestions(); reExtractIfExcelTabOpen();
         }
 
         function saveDataToLocalStorage() {
@@ -825,6 +897,13 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                 for (const [k, list] of Object.entries(hvacDictionary)) {
                     if (normalizeExcelSearchText(k) === n) list.forEach(x => { const nx = normalizeExcelSearchText(x); if (nx.length > 2) out.add(nx); });
                 }
+                // Từ đồng nghĩa người dùng tự dạy (📘 Từ điển của tôi / file từ điển trong folder): dùng cả 2 chiều
+                [typeof customGlossary !== 'undefined' ? customGlossary : {}, typeof folderGlossary !== 'undefined' ? folderGlossary : {}].forEach(g => {
+                    for (const [k, list] of Object.entries(g || {})) {
+                        const group = [k, ...(list || [])].map(x => normalizeExcelSearchText(x).replace(/\s+/g, ' ').trim()).filter(x => x.length > 2);
+                        if (group.includes(n)) group.forEach(x => out.add(x));
+                    }
+                });
             });
             return [...out];
         }
@@ -1604,6 +1683,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             mergeGlossaryInto(hvacPhrases, folderGlossary);
             mergeGlossaryInto(hvacPhrases, customGlossary);
             if (vocab.ready) { vocab.ph = buildPhraseList(); vocab.phSet = new Set(vocab.ph.map(e => e.t)); }
+            try { if (typeof reExtractIfExcelTabOpen === 'function' && document.getElementById('btnTabExcel')) reExtractIfExcelTabOpen(); } catch (e) {}
         }
         async function loadCustomGlossary() {
             try {
@@ -3270,18 +3350,70 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             }
         });
 
+        // Chế độ hiển thị danh sách model: 'collapsed' (chỉ thanh tiêu đề) | 'normal' | 'expanded' (cao, sửa tại chỗ)
+        let modelListMode = 'normal';
+        try { modelListMode = localStorage.getItem('hvacModelListMode') || 'normal'; } catch (e) {}
+        const modelListSelected = new Set();
+
+        function setModelListMode(mode) {
+            modelListMode = mode;
+            try { localStorage.setItem('hvacModelListMode', mode); } catch (e) {}
+            renderSearchModelList();
+        }
+
         function renderSearchModelList() {
             const box = document.getElementById('searchModelListBox');
             if (!box) return;
             const escapeHtml = value => String(value).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
-            const heading = `<div style="position:sticky;top:-4px;z-index:1;display:flex;justify-content:space-between;align-items:center;padding:3px 4px;background:#1e1e1e;color:#aaa;font-size:11px;"><span>${searchModelList.length} model đã chọn</span>${searchModelList.length ? '<button type="button" onclick="clearSearchModels()" style="background:#444;color:#fff;border:1px solid #555;border-radius:3px;padding:2px 6px;cursor:pointer;">Xóa tất cả</button>' : ''}</div>`;
-            if (searchModelList.length === 0) {
+            // bỏ các lựa chọn không còn tồn tại
+            [...modelListSelected].forEach(m => { if (!searchModelList.includes(m)) modelListSelected.delete(m); });
+            const n = searchModelList.length;
+            const mode = modelListMode;
+            box.style.maxHeight = mode === 'collapsed' ? 'none' : mode === 'expanded' ? '62vh' : '112px';
+            box.style.overflowY = mode === 'collapsed' ? 'visible' : 'auto';
+            if (mode === 'expanded') box.style.height = '';
+
+            const tb = 'background:#444;color:#fff;border:1px solid #555;border-radius:3px;padding:2px 6px;cursor:pointer;font-size:11px;';
+            const tbOn = 'background:#2f6f9f;color:#fff;border:1px solid #4a90c2;border-radius:3px;padding:2px 6px;cursor:pointer;font-size:11px;';
+            const selCount = modelListSelected.size;
+            let heading = `<div style="position:sticky;top:-4px;z-index:2;background:#1e1e1e;"><div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;padding:3px 4px;color:#aaa;font-size:11px;">
+                <span style="flex:1; min-width:90px;">${n} model đã chọn${selCount ? ` · <b style="color:#ffe066;">${selCount} đang chọn</b>` : ''}</span>
+                <button type="button" style="${mode === 'collapsed' ? tbOn : tb}" title="Ẩn/hiện danh sách" onclick="setModelListMode('${mode === 'collapsed' ? 'normal' : 'collapsed'}')">${mode === 'collapsed' ? '▸ Mở' : '▾ Thu gọn'}</button>
+                <button type="button" style="${mode === 'expanded' ? tbOn : tb}" title="Mở rộng để xem và sửa nhiều model cùng lúc" onclick="setModelListMode('${mode === 'expanded' ? 'normal' : 'expanded'}')">${mode === 'expanded' ? '⤡ Thu nhỏ' : '⤢ Mở rộng'}</button>
+                ${n ? `<button type="button" style="background:#8a5a12;color:#fff;border:1px solid #b07a22;border-radius:3px;padding:2px 6px;cursor:pointer;font-size:11px;" title="Sửa tất cả model trong một cửa sổ (mỗi dòng 1 model, tìm &amp; thay thế hàng loạt)" onclick="openModelBulkEdit()">✏️ Sửa hàng loạt</button>` : ''}
+                ${n ? `<button type="button" style="${tb}" onclick="clearSearchModels()">Xóa tất cả</button>` : ''}
+            </div>`;
+            if (mode === 'expanded' && n) {
+                heading += `<div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;padding:3px 4px;background:#252525;font-size:11px;color:#bbb;border-bottom:1px solid #333;">
+                    <label style="cursor:pointer;display:flex;align-items:center;gap:3px;"><input type="checkbox" ${selCount === n ? 'checked' : ''} onchange="toggleModelSelectAll(this.checked)"> Chọn tất cả</label>
+                    <button type="button" style="background:#c53030;color:#fff;border:none;border-radius:3px;padding:2px 8px;cursor:pointer;font-size:11px;${selCount ? '' : 'opacity:.45;'}" onclick="removeSelectedModels()">🗑 Xóa mục đã chọn</button>
+                    <span style="color:#777;">· Sửa trực tiếp trong ô, bấm Enter hoặc rời ô để lưu</span>
+                </div>`;
+            }
+            heading += '</div>';
+            if (mode === 'collapsed') {
+                box.innerHTML = heading;
+                return;
+            }
+            if (n === 0) {
                 box.innerHTML = heading + `<div style="color: #666; font-size: 11px; text-align: center; padding: 6px;">Chưa có model (Gõ rồi bấm Thêm +)</div>`;
                 return;
             }
             let html = heading;
             searchModelList.forEach((model, idx) => {
-                html += `
+                if (mode === 'expanded') {
+                    html += `
+                <div style="display:flex; align-items:center; gap:6px; background:#2a2a2a; padding:2px 6px; border-radius:3px; border:1px solid ${modelListSelected.has(model) ? '#4a90c2' : '#3c3c3c'}; min-height:28px;">
+                    <input type="checkbox" ${modelListSelected.has(model) ? 'checked' : ''} onchange="toggleModelSelect(${idx}, this.checked)">
+                    <span style="color:#777; font-size:10px; min-width:20px; text-align:right;">${idx + 1}</span>
+                    <input type="text" value="${escapeHtml(model)}" spellcheck="false" data-idx="${idx}"
+                        style="flex:1; min-width:0; background:#1b1b1b; color:#5bc0be; font-weight:bold; font-size:12px; border:1px solid #444; border-radius:3px; padding:2px 5px;"
+                        onkeydown="if(event.key==='Enter'){event.preventDefault(); this.blur();} else if(event.key==='Escape'){this.value=searchModelList[${idx}]; this.blur();}"
+                        onchange="commitInlineModelEdit(${idx}, this)">
+                    <button type="button" onclick="removeSearchModel(${idx})" style="background:#c53030; color:#fff; border:none; padding:1px 6px; border-radius:3px; cursor:pointer; font-weight:bold; font-size:11px;" title="Xóa">×</button>
+                </div>`;
+                } else {
+                    html += `
                 <div style="display: flex; justify-content: space-between; align-items: center; background: #2a2a2a; padding: 2px 6px; border-radius: 3px; border: 1px solid #3c3c3c; min-height:24px;">
                     <span style="color: #5bc0be; font-weight: bold; font-size: 11px;">${escapeHtml(model)}</span>
                     <div style="display: flex; gap: 4px;">
@@ -3289,8 +3421,116 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                         <button type="button" onclick="removeSearchModel(${idx})" style="background: #c53030; color: #fff; border: none; padding: 1px 6px; border-radius: 3px; cursor: pointer; font-weight: bold; font-size: 11px;" title="Xóa">×</button>
                     </div>
                 </div>`;
+                }
             });
             box.innerHTML = html;
+        }
+
+        function toggleModelSelect(idx, on) {
+            const m = searchModelList[idx];
+            if (m === undefined) return;
+            if (on) modelListSelected.add(m); else modelListSelected.delete(m);
+            const scroll = document.getElementById('searchModelListBox').scrollTop;
+            renderSearchModelList();
+            document.getElementById('searchModelListBox').scrollTop = scroll;
+        }
+        function toggleModelSelectAll(on) {
+            modelListSelected.clear();
+            if (on) searchModelList.forEach(m => modelListSelected.add(m));
+            renderSearchModelList();
+        }
+        function removeSelectedModels() {
+            if (!modelListSelected.size) return;
+            if (!confirm(`Xóa ${modelListSelected.size} model đã chọn?`)) return;
+            searchModelList = searchModelList.filter(m => !modelListSelected.has(m));
+            modelListSelected.clear();
+            renderSearchModelList();
+        }
+        function commitInlineModelEdit(idx, input) {
+            const val = String(input.value || '').trim().toUpperCase();
+            const old = searchModelList[idx];
+            if (!val) { input.value = old; return; }                    // để trống = giữ nguyên
+            if (val === old) return;
+            if (searchModelList.some((m, i) => i !== idx && m === val)) { alert(`Model "${val}" đã có trong danh sách.`); input.value = old; return; }
+            searchModelList[idx] = val;
+            if (modelListSelected.delete(old)) modelListSelected.add(val);
+            // Không vẽ lại ngay để con trỏ chuyển sang ô kế tiếp (Tab) không bị mất
+            input.value = val;
+        }
+
+        // ===== Sửa hàng loạt: 1 cửa sổ, mỗi dòng 1 model + tìm & thay thế =====
+        function openModelBulkEdit() {
+            let dlg = document.getElementById('modelBulkEditBackdrop');
+            if (!dlg) {
+                dlg = document.createElement('div');
+                dlg.id = 'modelBulkEditBackdrop';
+                dlg.style.cssText = 'position:fixed; inset:0; z-index:100000; background:rgba(0,0,0,.7); display:flex; align-items:center; justify-content:center; padding:16px;';
+                dlg.innerHTML = `
+                <div style="background:#1f1f1f; border:1px solid #4a90c2; border-radius:8px; width:min(640px,100%); max-height:100%; display:flex; flex-direction:column; box-shadow:0 8px 40px rgba(0,0,0,.6);">
+                    <div style="padding:10px 14px; border-bottom:1px solid #333; display:flex; align-items:center; gap:8px;">
+                        <b style="color:#5bc0be; font-size:14px; flex:1;">✏️ Sửa hàng loạt model</b>
+                        <span id="mbeCount" style="color:#aaa; font-size:12px;"></span>
+                    </div>
+                    <div style="padding:8px 14px; display:flex; flex-wrap:wrap; gap:6px; align-items:center; border-bottom:1px solid #333; font-size:12px; color:#ccc;">
+                        <span>Tìm</span><input id="mbeFind" type="text" spellcheck="false" style="width:130px; background:#151515; color:#fff; border:1px solid #444; border-radius:3px; padding:3px 6px;">
+                        <span>thay bằng</span><input id="mbeRepl" type="text" spellcheck="false" style="width:130px; background:#151515; color:#fff; border:1px solid #444; border-radius:3px; padding:3px 6px;">
+                        <button type="button" id="mbeApply" style="background:#315a84; color:#fff; border:none; border-radius:3px; padding:4px 10px; cursor:pointer;">Thay tất cả</button>
+                        <button type="button" id="mbeSort" style="background:#444; color:#fff; border:1px solid #555; border-radius:3px; padding:4px 10px; cursor:pointer;" title="Sắp xếp A→Z">A→Z</button>
+                        <span id="mbeMsg" style="color:#9ccc9c;"></span>
+                    </div>
+                    <textarea id="mbeText" spellcheck="false" style="flex:1; min-height:280px; margin:10px 14px; background:#151515; color:#5bc0be; font-family:Consolas, monospace; font-size:13px; font-weight:bold; border:1px solid #444; border-radius:4px; padding:8px; resize:vertical; white-space:pre;"></textarea>
+                    <div style="padding:0 14px 6px; color:#888; font-size:11px;">Mỗi dòng 1 model, giữ đúng thứ tự (thứ tự này dùng cho bảng tổng hợp và "Spec 1 ô"). Xóa dòng = xóa model. Model trùng sẽ tự gộp.</div>
+                    <div style="padding:10px 14px; border-top:1px solid #333; display:flex; justify-content:flex-end; gap:8px;">
+                        <button type="button" id="mbeCancel" style="background:#444; color:#fff; border:1px solid #555; border-radius:4px; padding:6px 16px; cursor:pointer;">Hủy (Esc)</button>
+                        <button type="button" id="mbeSave" style="background:#2e7d32; color:#fff; border:none; border-radius:4px; padding:6px 18px; font-weight:bold; cursor:pointer;">💾 Lưu thay đổi (Ctrl+Enter)</button>
+                    </div>
+                </div>`;
+                document.body.appendChild(dlg);
+                const ta = dlg.querySelector('#mbeText');
+                const parseLines = () => {
+                    const seen = new Set(), out = [];
+                    ta.value.split(/\r?\n/).forEach(line => {
+                        const v = line.trim().toUpperCase();
+                        if (v && !seen.has(v)) { seen.add(v); out.push(v); }
+                    });
+                    return out;
+                };
+                const refreshCount = () => { dlg.querySelector('#mbeCount').textContent = parseLines().length + ' model'; };
+                ta.addEventListener('input', refreshCount);
+                dlg.querySelector('#mbeApply').onclick = () => {
+                    const f = dlg.querySelector('#mbeFind').value, r = dlg.querySelector('#mbeRepl').value;
+                    if (!f) { dlg.querySelector('#mbeMsg').textContent = 'Nhập chữ cần tìm.'; return; }
+                    const fu = f.toUpperCase(); let hits = 0;
+                    ta.value = ta.value.split(/\r?\n/).map(line => {
+                        const up = line.toUpperCase();
+                        if (!up.includes(fu)) return line;
+                        hits++;
+                        return up.split(fu).join(r.toUpperCase());
+                    }).join('\n');
+                    dlg.querySelector('#mbeMsg').textContent = `Đã thay ở ${hits} dòng.`;
+                    refreshCount();
+                };
+                dlg.querySelector('#mbeSort').onclick = () => { ta.value = parseLines().sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).join('\n'); refreshCount(); };
+                const close = () => { dlg.style.display = 'none'; };
+                dlg.querySelector('#mbeCancel').onclick = close;
+                dlg.querySelector('#mbeSave').onclick = () => {
+                    searchModelList = parseLines();
+                    modelListSelected.clear();
+                    renderSearchModelList();
+                    close();
+                };
+                dlg.addEventListener('mousedown', e => { if (e.target === dlg) close(); });
+                dlg.addEventListener('keydown', e => {
+                    if (e.key === 'Escape') { e.stopPropagation(); close(); }
+                    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); dlg.querySelector('#mbeSave').click(); }
+                });
+            }
+            dlg.style.display = 'flex';
+            const ta = dlg.querySelector('#mbeText');
+            ta.value = searchModelList.join('\n');
+            dlg.querySelector('#mbeMsg').textContent = '';
+            dlg.querySelector('#mbeCount').textContent = searchModelList.length + ' model';
+            ta.focus(); ta.setSelectionRange(0, 0); ta.scrollTop = 0;
         }
 
         function addSearchModel() {
@@ -3305,7 +3545,9 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
         }
 
         function clearSearchModels() {
+            if (searchModelList.length > 3 && !confirm(`Xóa toàn bộ ${searchModelList.length} model đang chọn?`)) return;
             searchModelList = [];
+            modelListSelected.clear();
             renderSearchModelList();
         }
 
@@ -4561,7 +4803,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                     };
                 });
                 const allKeys = [...new Set(mergedCols.flatMap(c => Object.keys(c.values)))];
-                const orderOfKey = k => { const i = activeParams.findIndex(p => p.name === stripSideTag(k)); return i < 0 ? 999 : i; };
+                const orderOfKey = k => { const nm = stripSideTag(k), sd = sideOfLabel(k); let i = activeParams.findIndex(p => p.name === nm && p.side === sd); if (i < 0) i = activeParams.findIndex(p => p.name === nm); return i < 0 ? 999 : i; };
                 const mergedLabels = allKeys.slice().sort((a, b) =>
                     (SIDE_ORDER.indexOf(sideOfLabel(a)) - SIDE_ORDER.indexOf(sideOfLabel(b))) || (orderOfKey(a) - orderOfKey(b)));
                 buildTable('📊 BẢNG TỔNG HỢP', 'Với cùng model khớp chính xác, bảng sẽ bổ sung thông số còn thiếu từ nguồn khác. Mỗi giá trị có số <span style="color:#ffb74d;">[n]</span>: bấm vào số để mở tài liệu/sheet nguồn và khoanh đúng ô. Nếu chỉ khớp model dạng tổ hợp, chỉ dùng một nguồn tốt nhất.', mergedLabels, mergedCols, true);
@@ -4578,6 +4820,8 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                 });
                 const labels = [];
                 colsInSrc.forEach(c => Object.keys(c.values).forEach(l => { if (!labels.includes(l)) labels.push(l); }));
+                const _ord = k => { const nm = stripSideTag(k), sd = sideOfLabel(k); let i = activeParams.findIndex(p => p.name === nm && p.side === sd); if (i < 0) i = activeParams.findIndex(p => p.name === nm); return i < 0 ? 999 : i; };
+                labels.sort((a, b) => (SIDE_ORDER.indexOf(sideOfLabel(a)) - SIDE_ORDER.indexOf(sideOfLabel(b))) || (_ord(a) - _ord(b)));
                 buildTable(`📄 NGUỒN [${srcNo(sn)}] ${srcIsExact(sn) ? '✅' : '⚠️'}`, esc(sn) + ' · bấm số <span style="color:#ffb74d;">[n]</span> trong ô để xem đúng vị trí trên tài liệu', labels, colsInSrc, true);
             });
 
