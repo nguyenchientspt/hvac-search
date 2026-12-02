@@ -5027,7 +5027,8 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
 
                 // ---- NHÃN GỘP: "Lưu lượng gió", "Máy nén", "Kết nối ống"... nằm ở cột nhãn ngoài cùng, các dòng con (Cao/Trung bình/Loại...) chỉ có nhãn phụ ----
                 const regionFrom = Math.max(0, h - 60), regionTo = Math.min(lines.length - 1, h + 80);
-                const labelZone = line => line.items.filter(item => itemMid(item) < firstCenter - 20);
+                const firstLeft = bounds[0].left;
+                const labelZone = line => line.items.filter(item => itemMid(item) < firstCenter - 20 && (item.x + Math.max(item.width, 0.5) <= firstLeft + 6 || item.x < firstLeft - 40));
                 let outerX = Infinity;
                 for (let r = regionFrom; r <= regionTo; r++) {
                     const lz = labelZone(lines[r]);
@@ -5042,7 +5043,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                 const groupHeadText = i => {
                     if (groupHeadCache.has(i)) return groupHeadCache.get(i);
                     const sp = splitLabel(lines[i]);
-                    const isHead = sp.outer.length > 0 && (!sp.hasValue || sp.inner.some(item => !isUnitText(item.text)));
+                    const isHead = sp.outer.length > 0 && (!sp.hasValue || sp.inner.some(item => !isUnitText(item.text)) || (sp.inner.length > 0 && sp.inner.every(item => isUnitText(item.text))));
                     const text = isHead ? sp.outer.map(item => item.text).join(' ').replace(/\s+/g, ' ').trim() : '';
                     groupHeadCache.set(i, text);
                     return text;
@@ -5062,6 +5063,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                 // Tạo 1 dòng kết quả từ 1 dòng chữ (dùng cho cả phần phía trên và phía dưới dòng tên model)
                 const makeRow = (line, lineIdx) => {
                     const lineText = line.items.map(item => item.text).join(' ');
+                    if (/(\.\s?){6,}|…{2,}|(·\s?){6,}/.test(lineText)) return null;   // dòng mục lục có dấu chấm dẫn
                     const sideHit = pdfSpecSideFromText(lineText);
                     if (sideHit) state.side = sideHit;
                     const labelItems = labelZone(line);
@@ -7146,6 +7148,7 @@ async function pdfPageHasOcr() { return false; }
         initDoubleClickCopy();
     </script>
 <style>#specPopup .onecell-table td, #specPopup .onecell-table th { width:auto; }</style>
+<style>.spec-table-wrap .excel-table th, .spec-table-wrap .excel-table td { width:auto; }</style>
 <div id="specPopup" style="display:none; position:fixed; inset:0; z-index:99999; background:rgba(0,0,0,.72); padding:18px;">
   <div style="background:#16211a; border:1px solid #4CAF50; border-radius:8px; height:100%; display:flex; flex-direction:column; box-shadow:0 8px 40px rgba(0,0,0,.6);">
     <div style="display:flex; align-items:center; gap:8px; padding:8px 12px; border-bottom:1px solid #334d3d;">
