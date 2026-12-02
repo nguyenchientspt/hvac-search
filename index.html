@@ -947,6 +947,17 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             });
         }
 
+        // Tiêu chí tính bằng kW nhưng tài liệu ghi W -> đổi ra kW (10 W = 0.010 kW; "10/12" -> "0.010/0.012")
+        function isKwParam(p) { return /\(\s*kw\s*\)/i.test((p && p.name) || String(p || '')); }
+        function convertWattToKw(val) {
+            const t = String(val == null ? '' : val).trim();
+            if (!/^[\d.,]+(\s*\/\s*[\d.,]+)*$/.test(t)) return null;
+            return t.split('/').map(part => {
+                const n = parseFloat(part.trim().replace(/,(?=\d{3}(\D|$))/g, '').replace(',', '.'));
+                return Number.isFinite(n) ? (n / 1000).toFixed(3) : part.trim();
+            }).join('/');
+        }
+
         function paramMatchRank(normalizedLabel, p) {
             const test = kw => {
                 const words = normalizeExcelSearchText(kw).replace(/[()]/g, ' ').split(' ').filter(Boolean);
@@ -4640,7 +4651,11 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                             // Tiêu chí thuộc bảng Dàn lạnh chỉ nhận dòng của dàn lạnh, và ngược lại
                             if (rowSide && matchedParam.side && matchedParam.side !== rowSide) continue;
                             let cleanVal = cleanSpecValue(valStr);
-                            if (isImplausibleKwValue(matchedParam, valStr) || isImplausibleKwValue(matchedParam, cleanVal)) continue;
+                            if (isKwParam(matchedParam)) {
+                                const unitCell = (matrix[r] || []).slice(0, targetCol).map(x => String(x == null ? '' : x).trim()).filter(Boolean).pop() || '';
+                                if (/^w$/i.test(unitCell) || /\(\s*w\s*\)\s*$/i.test(fullLabel)) { const kv = convertWattToKw(valStr); if (kv !== null) cleanVal = kv; }
+                            }
+                            if (isImplausibleKwValue(matchedParam, valStr) && cleanVal === cleanSpecValue(valStr)) continue;
                             const cleanLbl = cleanSpecLabel(fullLabel) + ` [${SIDE_NAME[sideKey]}]`;
                             const exists = currentParams.some(p => p.label.toLowerCase() === cleanLbl.toLowerCase());
                             if (exists || !cleanVal) continue;
@@ -5188,7 +5203,9 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                         return true;
                     });
                     if (!matchedParams.length) return null;
-                    return { side: rowSide, label, values, labelBox, valueBoxes, paired: rowSide === 'CDU' ? pairedTokens.slice() : [], matchedParams: matchedParams.map(param => param.name) };
+                    const unitItem = labelItems.filter(item => isUnitText(item.text) && !/^hz$/i.test(item.text.trim())).pop();
+                    const unit = unitItem ? unitItem.text.trim() : '';
+                    return { side: rowSide, label, unit, values, labelBox, valueBoxes, paired: rowSide === 'CDU' ? pairedTokens.slice() : [], matchedParams: matchedParams.map(param => param.name) };
                 };
 
                 // ---- PHẦN PHÍA TRÊN dòng tên model (CSPF, công suất, nguồn điện... thường nằm trên) ----
@@ -5275,7 +5292,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                 if (!summaryRow) {
                     summaryRow = {
                         ...source, sources: [source], sourceByModel,
-                        side: row.side, label: row.label, values: rowValues, matchedParams: (row.matchedParams || []).slice()
+                        side: row.side, label: row.label, unit: row.unit || '', values: rowValues, matchedParams: (row.matchedParams || []).slice()
                     };
                     candidates.push(summaryRow);
                     duplicateRowsByKey.set(rowKey, candidates);
@@ -5412,10 +5429,15 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                     if (!out.has(key)) out.set(key, { key, side, name, order: order < 0 ? 999 : order, values: {} });
                     const ent = out.get(key);
                     models.forEach(m => {
-                        const v = row.values[m];
+                        let v = row.values[m];
                         if (!v) return;
+                        let note = '';
+                        if (isKwParam(param) && /^w$/i.test(row.unit || '')) {
+                            const kv = convertWattToKw(v);
+                            if (kv !== null) { note = `${v} W`; v = kv; }
+                        }
                         const cur = ent.values[m];
-                        if (!cur || rank < cur.rank) ent.values[m] = { v, rowIdx, rank };
+                        if (!cur || rank < cur.rank) ent.values[m] = { v, rowIdx, rank, note };
                     });
                 });
             });
@@ -5454,7 +5476,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                 delOnclick: `hidePdfSpecSummaryRow(${JSON.stringify(e.key).replace(/"/g, '&quot;')})`,
                 cells: models.map((m, mi) => {
                     const c = e.values[m];
-                    return c ? { html: esc(c.v) + pdfSpecTag(c.rowIdx, mi, rows[c.rowIdx], m) } : { empty: true };
+                    return c ? { html: esc(c.v) + (c.note ? `<div style="font-size:10px; color:#9ccc9c; font-weight:normal;" title="Tài liệu ghi ${esc(c.note)}, đã đổi ra kW">= ${esc(c.note)}</div>` : '') + pdfSpecTag(c.rowIdx, mi, rows[c.rowIdx], m) } : { empty: true };
                 })
             })) }));
             let html = renderSpecCardHtml({
