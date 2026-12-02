@@ -811,8 +811,8 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             const cur = (p.keys || []).join(', ');
             const val = prompt(`Từ khóa để nhận dạng dòng "${p.name}" trong file (cách nhau bằng dấu phẩy).\nVd: dải hoạt động, giới hạn hoạt động, operating range`, cur);
             if (val === null) return;
-            const keys = [...new Set(val.split(/[,;\n]/).map(x => x.trim()).filter(Boolean))];
-            p.keys = keys.length ? keys : [p.name];
+            const keys = [...new Set([p.name, ...val.split(/[,;\n]/).map(x => x.trim()).filter(Boolean)])];
+            p.keys = keys;
             saveDataToLocalStorage(); renderParamsUI(); refreshAutocompleteSuggestions(); reExtractIfExcelTabOpen();
         }
 
@@ -923,6 +923,8 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             if (bid === "p5") {
                 if (isPowerInput || isCop || !isHeating) return false;
             }
+            // Tiêu chí tính bằng kW: bỏ dòng ghi đơn vị Btu/h, kcal/h, HP
+            if (/\(\s*kw\s*\)/i.test(p.name || '') && /\b(btu|kcal|hp)\b/.test(normalizedLabel)) return false;
             if (bid === "p3") {
                 if (!isPowerInput || isHeating) return false;
             }
@@ -937,6 +939,25 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                     return reg.test(normalizedLabel);
                 });
             });
+        }
+
+        function paramMatchRank(normalizedLabel, p) {
+            const test = kw => {
+                const words = normalizeExcelSearchText(kw).replace(/[()]/g, ' ').split(' ').filter(Boolean);
+                return words.length > 0 && words.every(w => { const ew = w.replace(/[.*+?^$|{}()[\]\\]/g, '\\$&'); return new RegExp('(?:^|\\s)' + ew + '(?:\\s|$)').test(normalizedLabel); });
+            };
+            if (test(p.name || '')) return 0;
+            const keys = effectiveParamKeys(p);
+            const i = keys.findIndex(test);
+            return i < 0 ? 999 : i + 1;
+        }
+        // Giá trị số thuần quá lớn so với kW (vd. 491000 là Btu/h) -> không nhận cho tiêu chí kW
+        function isImplausibleKwValue(p, val) {
+            if (!/\(\s*kw\s*\)/i.test(p.name || '')) return false;
+            const t = String(val || '').replace(/\s/g, '');
+            if (!/^[\d.,]+$/.test(t)) return false;
+            const num = parseFloat(t.replace(/,(?=\d{3}(\D|$))/g, '').replace(',', '.'));
+            return Number.isFinite(num) && num > 3000;
         }
 
         /* ================= TỪ ĐIỂN HVAC CHUẨN XÁC & ĐỒNG NGHĨA ================= */
@@ -4613,6 +4634,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                             // Tiêu chí thuộc bảng Dàn lạnh chỉ nhận dòng của dàn lạnh, và ngược lại
                             if (rowSide && matchedParam.side && matchedParam.side !== rowSide) continue;
                             let cleanVal = cleanSpecValue(valStr);
+                            if (isImplausibleKwValue(matchedParam, valStr) || isImplausibleKwValue(matchedParam, cleanVal)) continue;
                             const cleanLbl = cleanSpecLabel(fullLabel) + ` [${SIDE_NAME[sideKey]}]`;
                             const exists = currentParams.some(p => p.label.toLowerCase() === cleanLbl.toLowerCase());
                             if (exists || !cleanVal) continue;
@@ -4632,7 +4654,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                                 if (vals.length > 1) cleanVal = vals.join('x') + ' (' + names.join('x') + ')';
                             }
 
-                            currentParams.push({ label: cleanLbl, value: cleanVal, pid: matchedParam.id, pname: matchedParam.name, side: sideKey, row: r, col: targetCol });
+                            currentParams.push({ label: cleanLbl, value: cleanVal, pid: matchedParam.id, pname: matchedParam.name, side: sideKey, row: r, col: targetCol, rank: paramMatchRank(normalizedLabel, matchedParam) });
                             hitRows.push(r, ...extraRows);
                         }
                     }
@@ -4788,7 +4810,10 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                     selectedSources.forEach(f => {
                         f.res.params.forEach(pr => {
                             const key = (pr.pname || stripSideTag(pr.label)) + ` [${SIDE_NAME[pr.side || 'UNK']}]`;
-                            if (!values[key]) values[key] = { v: pr.value, src: f.res.sheetName, pid: pr.pid, row: pr.row, col: pr.col, idx: found.indexOf(f) };
+                            const cur = values[key];
+                            const rank = pr.rank === undefined ? 999 : pr.rank;
+                            if (!cur || (cur.src === f.res.sheetName && rank < cur.rank))
+                                values[key] = { v: pr.value, src: f.res.sheetName, pid: pr.pid, row: pr.row, col: pr.col, idx: found.indexOf(f), rank };
                         });
                     });
                     const usedSources = [...new Set(Object.values(values).map(value => value.src))];
@@ -5156,12 +5181,13 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                 if (!summaryRow) {
                     summaryRow = {
                         ...source, sources: [source], sourceByModel,
-                        side: row.side, label: row.label, values: rowValues
+                        side: row.side, label: row.label, values: rowValues, matchedParams: (row.matchedParams || []).slice()
                     };
                     candidates.push(summaryRow);
                     duplicateRowsByKey.set(rowKey, candidates);
                     rows.push(summaryRow);
                 } else {
+                    (row.matchedParams || []).forEach(n => { if (!summaryRow.matchedParams.includes(n)) summaryRow.matchedParams.push(n); });
                     if (!summaryRow.sources.some(item => item.fileKey === source.fileKey && item.pageNum === source.pageNum)) {
                         summaryRow.sources.push(source);
                     }
@@ -5236,29 +5262,149 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             }
         }
 
+        // Vẽ 1 thẻ bảng spec cùng kiểu với bảng trích xuất Excel (nhóm Dàn lạnh / Dàn nóng, cột thông số ghim trái,
+        // nút Phóng to, Spec 1 ô, Xuất Excel). groups: [{ side, rows: [{ label, sub, rowId, delOnclick, cells: [{ html, id, empty }] }] }]
+        function renderSpecCardHtml({ tIdx, title, subtitle, models, headNotes, groups, exportOnclick }) {
+            const esc = escapePdfSpecHtml;
+            const GROUP_BG = { FCU: '#12384f', CDU: '#4f2a12', UNK: '#3a3a3a' };
+            let headerThs = `<th style="min-width:170px; max-width:280px; background:#263c2f; color:#81c784; position:sticky; left:0; top:0; z-index:3;">THÔNG SỐ KỸ THUẬT</th>`;
+            models.forEach((m, i) => {
+                headerThs += `<th style="text-align:center; color:#ffe066; font-size:13px; min-width:130px; max-width:260px; background:#1e3d2a; position:sticky; top:0; z-index:2;">${esc(m)}${headNotes && headNotes[i] ? `<div style="font-size:10px; color:#9ccc9c; font-weight:normal;">${headNotes[i]}</div>` : ''}</th>`;
+            });
+            let body = '', rIdx = 0;
+            groups.forEach(g => {
+                if (!g.rows.length) return;
+                body += `<tr><td colspan="${models.length + 1}" style="background:${GROUP_BG[g.side] || GROUP_BG.UNK}; color:#fff; font-weight:bold; letter-spacing:.3px; padding:5px 8px;">${SIDE_ICON[g.side] || SIDE_ICON.UNK} ${SIDE_TITLE[g.side] || SIDE_TITLE.UNK}</td></tr>`;
+                g.rows.forEach(row => {
+                    const bg = (rIdx++ % 2 === 0) ? '#1a261e' : '#223328';
+                    body += `<tr${row.rowId ? ` id="${row.rowId}"` : ''}><td title="${esc(row.label)}" style="font-weight:600; color:#ddd; background:${bg}; position:sticky; left:0; z-index:1; white-space:normal; min-width:170px; max-width:280px; word-break:break-word; line-height:1.35;"><span style="display:inline-block; max-width:250px; vertical-align:middle;">${esc(row.label)}${row.sub ? `<div style="font-size:10px; color:#8aa; font-weight:normal;">${row.sub}</div>` : ''}</span> <button class="btn-card" title="Xóa dòng này khỏi bảng và file Excel" style="background:#8b3030;color:white;padding:2px 6px;margin-left:4px;" onclick="${row.delOnclick}">✖</button></td>`;
+                    row.cells.forEach(c => {
+                        body += `<td${c.id ? ` id="${c.id}"` : ''} style="text-align:center; font-family:Consolas, monospace; font-weight:bold; color:${c.empty ? '#d9534f' : '#fff'}; background:${bg}; white-space:normal; word-break:break-word;"><div style="max-width:240px; margin:0 auto;">${c.empty ? '-' : c.html}</div></td>`;
+                    });
+                    body += '</tr>';
+                });
+            });
+            return `<div class="excel-card" style="padding:12px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
+                    <span style="color:#4CAF50; font-weight:bold; font-size:13px;">${title}</span>
+                    <span style="display:flex; gap:6px;">
+                        <button class="btn-card" style="background:#3a6ea5; color:#fff; font-weight:bold; padding:6px 14px; cursor:pointer; white-space:nowrap;" title="Mở bảng toàn màn hình (phím Esc để đóng)" onclick="openSpecTablePopup(this)">⛶ Phóng to</button>
+                        <button class="btn-card" style="background:#8a5a12; color:#fff; font-weight:bold; padding:6px 14px; cursor:pointer; white-space:nowrap;" title="Gộp toàn bộ thông số của mỗi model vào 1 ô để copy/dán vào Excel" onclick="openSpecOneCell(${tIdx})">📝 Spec 1 ô</button>
+                        <button class="btn-card" style="background:#217346; color:#fff; font-weight:bold; padding:6px 14px; cursor:pointer; white-space:nowrap;" onclick="${exportOnclick}">📥 Xuất Excel</button>
+                    </span>
+                </div>
+                ${subtitle ? `<div style="font-size:11px; color:#aaa; margin-bottom:8px;">${subtitle}</div>` : ''}
+                <div class="spec-table-wrap" style="overflow-x:auto; max-width:100%; border:1px solid #334d3d; border-radius:4px;">
+                    <table class="excel-table" ${tIdx === window.__pdfDetailTIdx ? 'id="pdfSpecTable"' : ''} style="width:max-content; min-width:100%; margin:0;">
+                        <thead><tr>${headerThs}</tr></thead><tbody>${body}</tbody>
+                    </table>
+                </div></div>`;
+        }
+
+        // Gộp các dòng PDF theo TIÊU CHÍ (giống bảng tổng hợp Excel): mỗi tiêu chí / mỗi dàn 1 dòng,
+        // mỗi model lấy giá trị ở dòng khớp tên tiêu chí tốt nhất (tên trước, rồi từ khóa 🔑 theo thứ tự)
+        function buildPdfSpecParamSummary(rows, models) {
+            const active = userSpecParams.filter(p => p.checked);
+            const out = new Map();   // key -> { key, side, name, order, values: {model: {v, rowIdx}} }
+            rows.forEach((row, rowIdx) => {
+                const side = row.side || 'UNK';
+                (row.matchedParams || []).forEach(name => {
+                    let order = active.findIndex(p => p.name === name && p.side === side);
+                    if (order < 0) order = active.findIndex(p => p.name === name);
+                    const param = active[order] || { name, keys: [name] };
+                    const key = `${name} [${SIDE_NAME[side] || SIDE_NAME.UNK}]`;
+                    if (window.pdfSpecHiddenKeys && window.pdfSpecHiddenKeys.has(key)) return;
+                    const rank = paramMatchRank(normalizeExcelSearchText(row.label || ''), param);
+                    if (!out.has(key)) out.set(key, { key, side, name, order: order < 0 ? 999 : order, values: {} });
+                    const ent = out.get(key);
+                    models.forEach(m => {
+                        const v = row.values[m];
+                        if (!v) return;
+                        const cur = ent.values[m];
+                        if (!cur || rank < cur.rank) ent.values[m] = { v, rowIdx, rank };
+                    });
+                });
+            });
+            const sideOrder = { FCU: 0, CDU: 1, UNK: 2 };
+            return [...out.values()].sort((x, y) => (sideOrder[x.side] - sideOrder[y.side]) || (x.order - y.order));
+        }
+
+        function pdfSpecTag(rowIdx, mi, row, model) {
+            const map = window.latestPdfSpecSourceMap || new Map();
+            const it = map.get(pdfSpecSourceKey(pdfSpecSourceOf(row, model)));
+            return it ? `<sup class="pdf-spec-note" title="${escapePdfSpecHtml(it.fileName)} · trang ${escapePdfSpecHtml(it.pageNum)} — bấm để mở đúng vị trí" onclick="openPdfSpecRow(${rowIdx}, ${mi})">[${it.no}]</sup>` : '';
+        }
+
         function renderPdfSpecResultRows() {
-            const tbody = document.querySelector('#pdfSpecTable tbody');
-            if (!tbody) return;
+            const box = document.getElementById('pdfSpecCards');
+            if (!box) return;
             const rows = window.latestPdfSpecRows || [];
             const models = window.latestPdfSpecModels || [];
-            const map = window.latestPdfSpecSourceMap || new Map();
             const sideOrder = { FCU: 0, CDU: 1, UNK: 2 };
             rows.sort((a, b) => (sideOrder[a.side] ?? 2) - (sideOrder[b.side] ?? 2));
-            tbody.innerHTML = rows.map((row, index) => {
-                const cells = models.map((model, mi) => {
-                    const value = row.values[model];
-                    if (!value) return `<td style="padding:5px;border:1px solid #555;text-align:center;white-space:nowrap;">—</td>`;
-                    const src = pdfSpecSourceOf(row, model);
-                    const it = map.get(pdfSpecSourceKey(src));
-                    const tag = it ? `<sup class="pdf-spec-note" title="${escapePdfSpecHtml(it.fileName)} · trang ${escapePdfSpecHtml(it.pageNum)} — bấm để mở đúng vị trí" onclick="openPdfSpecRow(${index}, ${mi})">[${it.no}]</sup>` : '';
-                    return `<td id="pdf-spec-cell-${index}-${mi}" style="padding:5px;border:1px solid #555;text-align:center;white-space:nowrap;">${escapePdfSpecHtml(value)}${tag}</td>`;
-                }).join('');
-                return `<tr id="pdf-spec-row-${index}"><td style="padding:5px;border:1px solid #555;white-space:nowrap;"><span>${escapePdfSpecHtml(row.label)}</span> <button class="btn-card" title="Xóa dòng thông số khỏi bảng và file Excel" aria-label="Xóa thông số ${escapePdfSpecHtml(row.label)}" style="background:#8b3030;color:white;padding:2px 6px;" onclick="deletePdfSpecRow(${index})">✖</button></td><td style="padding:5px;border:1px solid #555;white-space:nowrap;">${escapePdfSpecHtml(SIDE_NAME[row.side] || 'Chưa rõ dàn')}${(() => { const pm = models.map(m => row.values[m] ? (pdfSpecSourceOf(row, m).pairedModel || '') : '').find(Boolean); return pm ? `<div style="font-size:10px;color:#9ccc9c;">${escapePdfSpecHtml(pm)}</div>` : ''; })()}</td>${cells}</tr>`;
-            }).join('');
+            const esc = escapePdfSpecHtml;
+            window.latestSpecTables = [];
+            const sides = ['FCU', 'CDU', 'UNK'];
+
+            // --- Bảng tổng hợp theo tiêu chí ---
+            const summary = buildPdfSpecParamSummary(rows, models);
+            const sumIdx = window.latestSpecTables.push({
+                title: '📊 BẢNG TỔNG HỢP (PDF)',
+                labels: summary.map(e => e.key),
+                columns: models.map(m => ({ name: m, sheetName: 'PDF', params: summary.filter(e => e.values[m]).map(e => ({ label: e.key, value: e.values[m].v })) }))
+            }) - 1;
+            const activeCount = userSpecParams.filter(p => p.checked).length;
+            const sumNotes = models.map(m => `có ${summary.filter(e => e.values[m]).length} thông số`);
+            const sumGroups = sides.map(side => ({ side, rows: summary.filter(e => e.side === side).map(e => ({
+                label: e.name,
+                delOnclick: `hidePdfSpecSummaryRow(${JSON.stringify(e.key).replace(/"/g, '&quot;')})`,
+                cells: models.map((m, mi) => {
+                    const c = e.values[m];
+                    return c ? { html: esc(c.v) + pdfSpecTag(c.rowIdx, mi, rows[c.rowIdx], m) } : { empty: true };
+                })
+            })) }));
+            let html = renderSpecCardHtml({
+                tIdx: sumIdx, title: '📊 BẢNG TỔNG HỢP',
+                subtitle: 'Mỗi tiêu chí 1 dòng, gộp từ các trang PDF. Mỗi giá trị có số <span style="color:#ffb74d;">[n]</span>: bấm vào số để mở đúng trang và khoanh vị trí trên PDF. Bảng chi tiết bên dưới giữ nguyên từng dòng như trong catalogue.',
+                models, headNotes: sumNotes, groups: sumGroups, exportOnclick: `exportSpecTable(${sumIdx})`
+            });
+
+            // --- Bảng chi tiết: từng dòng như trong PDF ---
+            const seen = {};
+            const detLabels = rows.map(r => { const base = `${r.label} [${SIDE_NAME[r.side] || SIDE_NAME.UNK}]`; seen[base] = (seen[base] || 0) + 1; return seen[base] > 1 ? `${base} (${seen[base]})` : base; });
+            const detIdx = window.latestSpecTables.push({
+                title: '📄 CHI TIẾT TỪNG DÒNG PDF',
+                labels: detLabels,
+                columns: models.map(m => ({ name: m, sheetName: 'PDF', params: rows.map((r, i) => r.values[m] ? { label: detLabels[i], value: r.values[m] } : null).filter(Boolean) }))
+            }) - 1;
+            window.__pdfDetailTIdx = detIdx;
+            const detGroups = sides.map(side => ({ side, rows: rows.map((row, index) => ({ row, index })).filter(x => (x.row.side || 'UNK') === side).map(({ row, index }) => {
+                const pm = models.map(m => row.values[m] ? (pdfSpecSourceOf(row, m).pairedModel || '') : '').find(Boolean);
+                const crit = (row.matchedParams || []).join(', ');
+                return {
+                    label: row.label, rowId: `pdf-spec-row-${index}`,
+                    sub: [crit ? '→ ' + esc(crit) : '', pm ? esc(pm) : ''].filter(Boolean).join(' · '),
+                    delOnclick: `deletePdfSpecRow(${index})`,
+                    cells: models.map((m, mi) => row.values[m] ? { id: `pdf-spec-cell-${index}-${mi}`, html: esc(row.values[m]) + pdfSpecTag(index, mi, row, m) } : { empty: true, id: `pdf-spec-cell-${index}-${mi}` })
+                };
+            }) }));
+            html += renderSpecCardHtml({
+                tIdx: detIdx, title: `📄 CHI TIẾT TỪNG DÒNG PDF (${rows.length} dòng)`,
+                subtitle: 'Giữ nguyên tên dòng như trong catalogue (→ là tiêu chí mà dòng đó khớp). Nút Xuất Excel ở bảng này xuất kèm danh sách nguồn PDF / trang.',
+                models, groups: detGroups, exportOnclick: 'exportPdfSpecBlocks()'
+            });
+            box.innerHTML = html;
+
             const heading = document.querySelector('#tabExcel .pdf-spec-result-count');
-            if (heading) heading.textContent = `Bảng tổng hợp · ${rows.length} dòng · ${models.length} model đã nhập`;
+            if (heading) heading.textContent = `Bảng tổng hợp · ${summary.length} tiêu chí · ${rows.length} dòng PDF · ${models.length} model đã nhập`;
             renderPdfSpecLegend();
             syncPreviewNavigator();
+        }
+
+        function hidePdfSpecSummaryRow(key) {
+            if (!window.pdfSpecHiddenKeys) window.pdfSpecHiddenKeys = new Set();
+            window.pdfSpecHiddenKeys.add(key);
+            renderPdfSpecResultRows();
         }
 
         function deletePdfSpecRow(index) {
@@ -5380,9 +5526,14 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                     statusBar.innerHTML = `❌ Không có giá trị phù hợp sau khi lọc.${failedFiles ? ` Lỗi đọc ${failedFiles} file; xem Console để biết chi tiết.` : ''}`;
                     return;
                 }
-                let html = `<div style="padding:10px;"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;"><div><b class="pdf-spec-result-count" style="color:#5bc0be;">Bảng tổng hợp · ${resultRows.length} dòng · ${models.length} model đã nhập</b><div style="font-size:11px;color:#aaa;margin-top:3px;">Đang lọc theo: ${esc(selectedCriteria.join(', '))} · Chỉ hiện model bạn nhập; đối chiếu với catalogue gốc.</div></div><button class="btn-card" style="background:#217346;color:white;font-weight:bold;" onclick="exportPdfSpecBlocks()">📥 Xuất Excel</button></div>`;
                 window.latestPdfSpecModels = [...models];
-                html += `<div id="pdfSpecLegend" style="font-size:11px;color:#bbb;line-height:1.6;background:#1b2630;border:1px solid #334;border-radius:4px;padding:6px 8px;margin-bottom:8px;max-height:120px;overflow:auto;"></div><div style="overflow:auto;max-height:calc(100vh - 300px);"><table id="pdfSpecTable" style="border-collapse:collapse;width:max-content;min-width:100%;"><thead style="position:sticky;top:0;z-index:1;"><tr><th style="padding:6px;background:#334;color:white;border:1px solid #555;text-align:left;white-space:nowrap;">Thông số</th><th style="padding:6px;background:#334;color:white;border:1px solid #555;text-align:left;white-space:nowrap;">Loại dàn</th>${models.map(model => `<th style="padding:6px;background:#334;color:white;border:1px solid #555;text-align:left;white-space:nowrap;">${esc(model)}</th>`).join('')}</tr></thead><tbody></tbody></table></div></div>`;
+                window.pdfSpecHiddenKeys = new Set();
+                let html = `<div style="padding:10px;">
+                    <div style="margin-bottom:8px;"><b class="pdf-spec-result-count" style="color:#5bc0be;">Bảng tổng hợp · ${resultRows.length} dòng · ${models.length} model đã nhập</b>
+                    <div style="font-size:11px;color:#aaa;margin-top:3px;">Đang lọc theo: ${esc(selectedCriteria.join(', '))} · Chỉ hiện model bạn nhập; đối chiếu với catalogue gốc.</div></div>
+                    <div id="pdfSpecLegend" style="font-size:11px;color:#bbb;line-height:1.6;background:#1b2630;border:1px solid #334;border-radius:4px;padding:6px 8px;margin-bottom:8px;max-height:120px;overflow:auto;"></div>
+                    <div id="pdfSpecCards" style="display:flex;flex-direction:column;gap:12px;"></div>
+                </div>`;
                 tabExcel.innerHTML = html;
                 renderPdfSpecResultRows();
                 syncPreviewNavigator();
