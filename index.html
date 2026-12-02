@@ -166,6 +166,9 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
         .param-item input[type="checkbox"] { cursor: pointer; accent-color: var(--accent); }
         .btn-del-param { background: transparent; color: #777; border: none; font-size: 11px; cursor: pointer; padding: 2px 6px; border-radius: 3px; }
         .btn-del-param:hover { color: #fff; background: #d9534f; }
+        .unit-chip { background: #2a3a30; color: #9ccc9c; border: 1px solid #3f5f48; border-radius: 10px; padding: 0 7px; font-size: 10px; cursor: pointer; margin-left: 3px; white-space: nowrap; font-weight: bold; vertical-align: middle; }
+        .unit-chip:hover { background: #3a6ea5; color: #fff; border-color: #4a90c2; }
+        .unit-chip-on { background: #8a5a12; color: #fff; border-color: #b07a22; }
         .param-drag { cursor: grab; color: #666; font-size: 13px; padding: 0 4px 0 2px; user-select: none; line-height: 1; }
         .param-drag:hover { color: #5bc0be; }
         .param-item.dragging { opacity: .35; }
@@ -909,7 +912,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
         }
 
         function isRowMatchCheckedParam(normalizedLabel, p) {
-            const isPowerInput = normalizedLabel.includes("tieu thu") || normalizedLabel.includes("dien nang") || normalizedLabel.includes("power input") || /\b(dau vao|input|power consumption)\b/.test(normalizedLabel);
+            const isPowerInput = normalizedLabel.includes("tieu thu") || normalizedLabel.includes("dien nang") || normalizedLabel.includes("power input") || /\b(dau vao|input|power consumption|cong suat dien|dien tieu thu)\b/.test(normalizedLabel);
             const isHzSplit = /\b(50|60)\s?hz\b/.test(normalizedLabel);
             const isCop = normalizedLabel.includes("cop") || normalizedLabel.includes("cspf") || normalizedLabel.includes("eer");
             const isHeating = normalizedLabel.includes("suoi") || normalizedLabel.includes("heating");
@@ -956,6 +959,111 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                 const n = parseFloat(part.trim().replace(/,(?=\d{3}(\D|$))/g, '').replace(',', '.'));
                 return Number.isFinite(n) ? (n / 1000).toFixed(3) : part.trim();
             }).join('/');
+        }
+
+        // ===== ĐỔI ĐƠN VỊ HIỂN THỊ (bảng tổng hợp, Spec 1 ô, Xuất Excel) =====
+        // Hệ số = số đơn vị đó trong 1 đơn vị gốc
+        const UNIT_FAMILIES = {
+            power: { base: 'kW', units: { 'kW': 1, 'W': 1000, 'Btu/h': 3412.14, 'kcal/h': 859.85, 'HP': 1.34102 } },
+            airflow: { base: 'm³/min', units: { 'm³/min': 1, 'm³/h': 60, 'l/s': 16.6667, 'cfm': 35.3147 } }
+        };
+        let unitPrefs = {};
+        try { unitPrefs = JSON.parse(localStorage.getItem('hvacUnitPrefs') || '{}') || {}; } catch (e) { unitPrefs = {}; }
+        function paramUnitFamily(name) {
+            const n = String(name || '');
+            if (/\(\s*kw\s*\)/i.test(n)) return 'power';
+            const nn = normalizeExcelSearchText(n);
+            if (/luu luong gio|air ?flow/.test(nn)) return 'airflow';
+            return '';
+        }
+        function paramUnitNow(name) {
+            const fam = paramUnitFamily(name); if (!fam) return '';
+            const pref = unitPrefs[name];
+            if (pref && pref.charAt(0) === '=' && pref.length > 1) return pref.slice(1);
+            return pref && UNIT_FAMILIES[fam].units[pref] ? pref : UNIT_FAMILIES[fam].base;
+        }
+        function displayParamName(name) {
+            const fam = paramUnitFamily(name); if (!fam) return name;
+            const u = paramUnitNow(name);
+            if (/\(\s*kw\s*\)/i.test(name)) return name.replace(/\(\s*kw\s*\)/i, `(${u})`);
+            return u === UNIT_FAMILIES[fam].base && !unitPrefs[name] ? name : `${name.replace(/\s*\([^)]*\)\s*$/, '')} (${u})`;
+        }
+        function fmtUnitNumber(x) {
+            const a = Math.abs(x);
+            if (a >= 1000) return Math.round(x).toLocaleString('en-US');
+            if (a >= 100) return String(Math.round(x * 10) / 10);
+            if (a >= 1) return String(Math.round(x * 100) / 100);
+            return x.toFixed(3);
+        }
+        // Đổi giá trị (số hoặc dãy "a/b/c") từ đơn vị gốc sang đơn vị đang chọn; trả về null nếu không đổi được/không cần
+        function convertByUnitPref(name, value) {
+            const fam = paramUnitFamily(name); if (!fam) return null;
+            const to = paramUnitNow(name), F = UNIT_FAMILIES[fam];
+            if (to === F.base || !F.units[to]) return null;
+            const t = String(value == null ? '' : value).trim();
+            if (!/^[\d.,]+(\s*\/\s*[\d.,]+)*$/.test(t)) return null;
+            return t.split('/').map(part => {
+                const num = parseFloat(part.trim().replace(/,(?=\d{3}(\D|$))/g, '').replace(',', '.'));
+                return Number.isFinite(num) ? fmtUnitNumber(num * F.units[to]) : part.trim();
+            }).join('/');
+        }
+        function unitLabelHtml(name) {
+            const fam = paramUnitFamily(name);
+            const nm = String(name).replace(/\s*\(\s*kw\s*\)\s*/i, ' ').trim();
+            const base = (s => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
+            if (!fam) return base(name);
+            const u = paramUnitNow(name);
+            const shown = /\(\s*kw\s*\)/i.test(name) ? nm : String(name).replace(/\s*\([^)]*\)\s*$/, '');
+            return `${base(shown)} <button type="button" class="unit-chip${u !== UNIT_FAMILIES[fam].base ? ' unit-chip-on' : ''}" title="Bấm để đổi đơn vị (đơn vị gốc: ${UNIT_FAMILIES[fam].base})" data-pname="${base(name)}" onclick="openUnitMenu(this)">${base(u)} ✎</button>`;
+        }
+        function openUnitMenu(btn) {
+            closeUnitMenu();
+            const name = btn.dataset.pname, fam = paramUnitFamily(name); if (!fam) return;
+            const cur = paramUnitNow(name);
+            const m = document.createElement('div');
+            m.id = 'unitMenu';
+            m.style.cssText = 'position:fixed; z-index:200000; background:#1f2a24; border:1px solid #4CAF50; border-radius:6px; padding:6px; box-shadow:0 6px 24px rgba(0,0,0,.6); display:flex; flex-direction:column; gap:3px; min-width:120px;';
+            m.innerHTML = `<div style="color:#9ccc9c; font-size:11px; padding:2px 4px 4px;">Đơn vị hiển thị</div>` + Object.keys(UNIT_FAMILIES[fam].units).map(u =>
+                `<button type="button" data-u="${u}" style="text-align:left; background:${u === cur ? '#2e7d32' : '#2a2a2a'}; color:#fff; border:1px solid #444; border-radius:4px; padding:4px 8px; cursor:pointer; font-size:12px;">${u === cur ? '✔ ' : ''}${u}${u === UNIT_FAMILIES[fam].base ? ' (gốc)' : ''}</button>`).join('')
+                + `<button type="button" data-other="1" style="text-align:left; background:${!UNIT_FAMILIES[fam].units[cur] ? '#2e7d32' : '#33291a'}; color:#ffd180; border:1px dashed #b07a22; border-radius:4px; padding:4px 8px; cursor:pointer; font-size:12px;">${!UNIT_FAMILIES[fam].units[cur] ? '✔ ' : ''}✏ Đơn vị khác… (bấm để ghi)</button>`;
+            document.body.appendChild(m);
+            const r = btn.getBoundingClientRect();
+            m.style.left = Math.min(window.innerWidth - m.offsetWidth - 8, r.left) + 'px';
+            m.style.top = (r.bottom + m.offsetHeight + 8 > window.innerHeight ? r.top - m.offsetHeight - 4 : r.bottom + 4) + 'px';
+            m.addEventListener('click', e => {
+                const o = e.target.closest('button[data-other]');
+                if (o) {
+                    const custom = !UNIT_FAMILIES[fam].units[cur];
+                    o.outerHTML = `<div style="display:flex; gap:3px;"><input id="unitOtherInput" type="text" maxlength="20" placeholder="vd: RT, MBH…" value="${custom ? cur.replace(/[&<>"']/g, '') : ''}" style="width:90px; background:#111; color:#fff; border:1px solid #b07a22; border-radius:4px; padding:3px 5px; font-size:12px;"><button type="button" data-ok="1" style="background:#2e7d32; color:#fff; border:0; border-radius:4px; padding:3px 8px; cursor:pointer; font-size:12px;">OK</button></div><div style="color:#888; font-size:10px; max-width:150px;">Chỉ đổi tên đơn vị, số giữ nguyên</div>`;
+                    const inp = document.getElementById('unitOtherInput');
+                    const apply = () => {
+                        const v = inp.value.trim().replace(/[<>"'&]/g, '');
+                        if (!v) return;
+                        unitPrefs[name] = '=' + v;
+                        try { localStorage.setItem('hvacUnitPrefs', JSON.stringify(unitPrefs)); } catch (err) {}
+                        closeUnitMenu(); rerenderSpecTablesForUnit();
+                    };
+                    inp.focus(); inp.select();
+                    inp.addEventListener('keydown', ev => { if (ev.key === 'Enter') apply(); else if (ev.key === 'Escape') closeUnitMenu(); });
+                    m.querySelector('button[data-ok]').addEventListener('click', apply);
+                    return;
+                }
+                const b = e.target.closest('button[data-u]'); if (!b) return;
+                const u = b.dataset.u;
+                if (u === UNIT_FAMILIES[fam].base) delete unitPrefs[name]; else unitPrefs[name] = u;
+                try { localStorage.setItem('hvacUnitPrefs', JSON.stringify(unitPrefs)); } catch (err) {}
+                closeUnitMenu();
+                rerenderSpecTablesForUnit();
+            });
+            setTimeout(() => document.addEventListener('mousedown', _unitMenuOutside, true), 0);
+        }
+        function _unitMenuOutside(e) { const m = document.getElementById('unitMenu'); if (m && !m.contains(e.target)) closeUnitMenu(); }
+        function closeUnitMenu() { const m = document.getElementById('unitMenu'); if (m) m.remove(); document.removeEventListener('mousedown', _unitMenuOutside, true); }
+        function rerenderSpecTablesForUnit() {
+            const popupOpen = typeof _specPopupState !== 'undefined' && _specPopupState;
+            if (popupOpen) closeSpecTablePopup();
+            if (document.getElementById('pdfSpecCards')) renderPdfSpecResultRows();
+            else if (typeof extractExcelOnly === 'function') extractExcelOnly();
         }
 
         function paramMatchRank(normalizedLabel, p) {
@@ -4814,12 +4922,14 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
 
             // Dựng HTML 1 bảng so sánh. cols: [{name, sheetName, viewIdx, values:{label:{v, src}}, covered}]
             const buildTable = (title, subtitle, labels, cols, showSrcTag) => {
+                const isSum = String(title).startsWith('📊 BẢNG TỔNG HỢP');
+                const outLbl = l => isSum ? `${displayParamName(stripSideTag(l))} [${SIDE_NAME[sideOfLabel(l)] || SIDE_NAME.UNK}]` : l;
                 const tIdx = window.latestSpecTables.push({
                     title,
-                    labels: labels.slice(),
+                    labels: labels.map(outLbl),
                     columns: cols.map(c => ({
                         name: c.name, sheetName: c.sheetName,
-                        params: labels.filter(l => c.values[l]).map(l => ({ label: l, value: c.values[l].v }))
+                        params: labels.filter(l => c.values[l]).map(l => ({ label: outLbl(l), value: c.values[l].v }))
                     }))
                 }) - 1;
 
@@ -4834,11 +4944,11 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                 let gIdx = 0;
                 groupLabelsBySide(labels).forEach(grp => {
                   const gKey = `${tIdx}-${gIdx++}`;
-                  if (grp.side) bodyRows += `<tr data-xghead="${gKey}"><td colspan="${cols.length + 1}" style="background:${GROUP_BG[grp.side]}; color:#fff; font-weight:bold; letter-spacing:.3px; padding:5px 8px;">${SIDE_ICON[grp.side]} ${SIDE_TITLE[grp.side]}</td></tr>`;
+                  if (grp.side) bodyRows += `<tr data-xghead="${gKey}"><td colspan="${cols.length + 1}" style="background:${GROUP_BG[grp.side]}; color:#fff; font-weight:bold; letter-spacing:.3px; padding:5px 8px;"><span style="position:sticky; left:8px;">${SIDE_ICON[grp.side]} ${SIDE_TITLE[grp.side]}</span></td></tr>`;
                   grp.labels.forEach(lbl => {
                     const rowBg = (rIdx % 2 === 0) ? '#1a261e' : '#223328';
                     const li = labels.indexOf(lbl);
-                    bodyRows += `<tr data-xg="${gKey}"><td title="${esc(stripSideTag(lbl))}" style="font-weight:600; color:#ddd; background:${rowBg}; position:sticky; left:0; z-index:1; white-space:normal; min-width:170px; max-width:280px; word-break:break-word; line-height:1.35;"><span style="display:inline-block; max-width:250px; vertical-align:middle;">${esc(stripSideTag(lbl))}</span> <button class="btn-card" title="Xóa dòng này khỏi bảng và file Excel" style="background:#8b3030;color:white;padding:2px 6px;margin-left:4px;" onclick="deleteExcelSpecRow(${tIdx}, ${li}, this)">✖</button></td>`;
+                    bodyRows += `<tr data-xg="${gKey}"><td title="${esc(stripSideTag(lbl))}" style="font-weight:600; color:#ddd; background:${rowBg}; position:sticky; left:0; z-index:1; white-space:normal; min-width:170px; max-width:280px; word-break:break-word; line-height:1.35;"><span style="display:inline-block; max-width:250px; vertical-align:middle;">${isSum ? unitLabelHtml(stripSideTag(lbl)) : esc(stripSideTag(lbl))}</span> <button class="btn-card" title="Xóa dòng này khỏi bảng và file Excel" style="background:#8b3030;color:white;padding:2px 6px;margin-left:4px;" onclick="deleteExcelSpecRow(${tIdx}, ${li}, this)">✖</button></td>`;
                     cols.forEach(c => {
                         const cell = c.values[lbl];
                         const tag = (cell && showSrcTag) ? `<sup class="pdf-spec-note" title="${esc(cell.src)}${cell.idx !== undefined ? ' — bấm để xem đúng ô trong tài liệu' : ''}" ${cell.idx !== undefined ? `onclick="openExcelSpecCell(${cell.idx}, ${cell.row}, ${cell.col})"` : ''}>[${srcNo(cell.src)}]</sup>` : '';
@@ -4914,6 +5024,10 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                 const orderOfKey = k => { const nm = stripSideTag(k), sd = sideOfLabel(k); let i = activeParams.findIndex(p => p.name === nm && p.side === sd); if (i < 0) i = activeParams.findIndex(p => p.name === nm); return i < 0 ? 999 : i; };
                 const mergedLabels = allKeys.slice().sort((a, b) =>
                     (SIDE_ORDER.indexOf(sideOfLabel(a)) - SIDE_ORDER.indexOf(sideOfLabel(b))) || (orderOfKey(a) - orderOfKey(b)));
+                mergedCols.forEach(c => Object.values(c.values).length && Object.keys(c.values).forEach(k => {
+                    const nv = convertByUnitPref(stripSideTag(k), c.values[k].v);
+                    if (nv !== null) c.values[k] = Object.assign({}, c.values[k], { v: nv });
+                }));
                 buildTable('📊 BẢNG TỔNG HỢP', 'Với cùng model khớp chính xác, bảng sẽ bổ sung thông số còn thiếu từ nguồn khác. Mỗi giá trị có số <span style="color:#ffb74d;">[n]</span>: bấm vào số để mở tài liệu/sheet nguồn và khoanh đúng ô. Nếu chỉ khớp model dạng tổ hợp, chỉ dùng một nguồn tốt nhất.', mergedLabels, mergedCols, true);
             }
 
@@ -5266,7 +5380,8 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                     });
                     if (!matchedParams.length) return null;
                     const unitItem = labelItems.filter(item => isUnitText(item.text) && !/^hz$/i.test(item.text.trim())).pop();
-                    const unit = unitItem ? unitItem.text.trim() : '';
+                    let unit = unitItem ? unitItem.text.trim() : '';
+                    if (!unit) { const m = label.match(/\(\s*(k?w)\s*\)\s*$|\s(k?w)$/i); if (m) unit = (m[1] || m[2]); }
                     return { side: rowSide, label, unit, values, labelBox, valueBoxes, paired: rowSide === 'CDU' ? pairedTokens.slice() : [], matchedParams: matchedParams.map(param => param.name) };
                 };
 
@@ -5447,10 +5562,10 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             let body = '', rIdx = 0;
             groups.forEach(g => {
                 if (!g.rows.length) return;
-                body += `<tr><td colspan="${models.length + 1}" style="background:${GROUP_BG[g.side] || GROUP_BG.UNK}; color:#fff; font-weight:bold; letter-spacing:.3px; padding:5px 8px;">${SIDE_ICON[g.side] || SIDE_ICON.UNK} ${SIDE_TITLE[g.side] || SIDE_TITLE.UNK}</td></tr>`;
+                body += `<tr><td colspan="${models.length + 1}" style="background:${GROUP_BG[g.side] || GROUP_BG.UNK}; color:#fff; font-weight:bold; letter-spacing:.3px; padding:5px 8px;"><span style="position:sticky; left:8px;">${SIDE_ICON[g.side] || SIDE_ICON.UNK} ${SIDE_TITLE[g.side] || SIDE_TITLE.UNK}</span></td></tr>`;
                 g.rows.forEach(row => {
                     const bg = (rIdx++ % 2 === 0) ? '#1a261e' : '#223328';
-                    body += `<tr${row.rowId ? ` id="${row.rowId}"` : ''}><td title="${esc(row.label)}" style="font-weight:600; color:#ddd; background:${bg}; position:sticky; left:0; z-index:1; white-space:normal; min-width:170px; max-width:280px; word-break:break-word; line-height:1.35;"><span style="display:inline-block; max-width:250px; vertical-align:middle;">${esc(row.label)}${row.sub ? `<div style="font-size:10px; color:#8aa; font-weight:normal;">${row.sub}</div>` : ''}</span> <button class="btn-card" title="Xóa dòng này khỏi bảng và file Excel" style="background:#8b3030;color:white;padding:2px 6px;margin-left:4px;" onclick="${row.delOnclick}">✖</button></td>`;
+                    body += `<tr${row.rowId ? ` id="${row.rowId}"` : ''}><td title="${esc(row.label)}" style="font-weight:600; color:#ddd; background:${bg}; position:sticky; left:0; z-index:1; white-space:normal; min-width:170px; max-width:280px; word-break:break-word; line-height:1.35;"><span style="display:inline-block; max-width:250px; vertical-align:middle;">${row.labelHtml || esc(row.label)}${row.sub ? `<div style="font-size:10px; color:#8aa; font-weight:normal;">${row.sub}</div>` : ''}</span> <button class="btn-card" title="Xóa dòng này khỏi bảng và file Excel" style="background:#8b3030;color:white;padding:2px 6px;margin-left:4px;" onclick="${row.delOnclick}">✖</button></td>`;
                     row.cells.forEach(c => {
                         body += `<td${c.id ? ` id="${c.id}"` : ''} style="text-align:center; font-family:Consolas, monospace; font-weight:bold; color:${c.empty ? '#d9534f' : '#fff'}; background:${bg}; white-space:normal; word-break:break-word;"><div style="max-width:240px; margin:0 auto;">${c.empty ? '-' : c.html}</div></td>`;
                     });
@@ -5498,6 +5613,8 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                             const kv = convertWattToKw(v);
                             if (kv !== null) { note = `${v} W`; v = kv; }
                         }
+                        const cv = convertByUnitPref(name, v);
+                        if (cv !== null) { note = note || `${row.values[m]}${row.unit ? ' ' + row.unit : ''}`; v = cv; }
                         const cur = ent.values[m];
                         if (!cur || rank < cur.rank) ent.values[m] = { v, rowIdx, rank, note };
                     });
@@ -5528,13 +5645,13 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             const summary = buildPdfSpecParamSummary(rows, models);
             const sumIdx = window.latestSpecTables.push({
                 title: '📊 BẢNG TỔNG HỢP (PDF)',
-                labels: summary.map(e => e.key),
-                columns: models.map(m => ({ name: m, sheetName: 'PDF', params: summary.filter(e => e.values[m]).map(e => ({ label: e.key, value: e.values[m].v })) }))
+                labels: summary.map(e => `${displayParamName(e.name)} [${SIDE_NAME[e.side] || SIDE_NAME.UNK}]`),
+                columns: models.map(m => ({ name: m, sheetName: 'PDF', params: summary.filter(e => e.values[m]).map(e => ({ label: `${displayParamName(e.name)} [${SIDE_NAME[e.side] || SIDE_NAME.UNK}]`, value: e.values[m].v })) }))
             }) - 1;
             const activeCount = userSpecParams.filter(p => p.checked).length;
             const sumNotes = models.map(m => `có ${summary.filter(e => e.values[m]).length} thông số`);
             const sumGroups = sides.map(side => ({ side, rows: summary.filter(e => e.side === side).map(e => ({
-                label: e.name,
+                label: e.name, labelHtml: unitLabelHtml(e.name),
                 delOnclick: `hidePdfSpecSummaryRow(${JSON.stringify(e.key).replace(/"/g, '&quot;')})`,
                 cells: models.map((m, mi) => {
                     const c = e.values[m];
@@ -5553,7 +5670,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             const detIdx = window.latestSpecTables.push({
                 title: '📄 CHI TIẾT TỪNG DÒNG PDF',
                 labels: detLabels,
-                columns: models.map(m => ({ name: m, sheetName: 'PDF', params: rows.map((r, i) => r.values[m] ? { label: detLabels[i], value: r.values[m] } : null).filter(Boolean) }))
+                columns: models.map(m => ({ name: m, sheetName: 'PDF', params: rows.map((r, i) => r.values[m] ? { label: detLabels[i], value: pdfRowKwValue(r, r.values[m]) || r.values[m] } : null).filter(Boolean) }))
             }) - 1;
             window.__pdfDetailTIdx = detIdx;
             const detGroups = sides.map(side => ({ side, rows: rows.map((row, index) => ({ row, index })).filter(x => (x.row.side || 'UNK') === side).map(({ row, index }) => {
@@ -5563,7 +5680,11 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                     label: row.label, rowId: `pdf-spec-row-${index}`,
                     sub: [crit ? '→ ' + esc(crit) : '', pm ? esc(pm) : ''].filter(Boolean).join(' · '),
                     delOnclick: `deletePdfSpecRow(${index})`,
-                    cells: models.map((m, mi) => row.values[m] ? { id: `pdf-spec-cell-${index}-${mi}`, html: esc(row.values[m]) + pdfSpecTag(index, mi, row, m) } : { empty: true, id: `pdf-spec-cell-${index}-${mi}` })
+                    cells: models.map((m, mi) => {
+                        if (!row.values[m]) return { empty: true, id: `pdf-spec-cell-${index}-${mi}` };
+                        const kv = pdfRowKwValue(row, row.values[m]);
+                        return { id: `pdf-spec-cell-${index}-${mi}`, html: (kv ? `${esc(kv)}<div style="font-size:10px; color:#9ccc9c; font-weight:normal;">= ${esc(row.values[m])} W</div>` : esc(row.values[m])) + pdfSpecTag(index, mi, row, m) };
+                    })
                 };
             }) }));
             html += renderSpecCardHtml({
@@ -5577,6 +5698,14 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             if (heading) heading.textContent = `Bảng tổng hợp · ${summary.length} tiêu chí · ${rows.length} dòng PDF · ${models.length} model đã nhập`;
             renderPdfSpecLegend();
             syncPreviewNavigator();
+        }
+
+        // Dòng PDF ghi đơn vị W và khớp tiêu chí tính bằng kW -> giá trị kW (null nếu không cần đổi)
+        function pdfRowKwValue(row, v) {
+            if (!/^w$/i.test(row.unit || '')) return null;
+            const names = row.matchedParams || [];
+            if (!names.some(n => isKwParam(n))) return null;
+            return convertWattToKw(v);
         }
 
         function hidePdfSpecSummaryRow(key) {
@@ -7329,7 +7458,14 @@ async function pdfPageHasOcr() { return false; }
   <div style="background:#16211a; border:1px solid #4CAF50; border-radius:8px; height:100%; display:flex; flex-direction:column; box-shadow:0 8px 40px rgba(0,0,0,.6);">
     <div style="display:flex; align-items:center; gap:8px; padding:8px 12px; border-bottom:1px solid #334d3d;">
       <b id="specPopupTitle" style="color:#4CAF50; font-size:14px; flex:1;">📊 BẢNG TỔNG HỢP</b>
-      <span style="color:#888; font-size:11px;">Cuộn ngang/dọc để xem · Ctrl + lăn chuột để phóng to/thu nhỏ chữ</span>
+      <span style="display:flex; align-items:center; gap:4px;">
+        <button class="btn-card" style="background:#444; color:#fff; padding:5px 11px; font-weight:bold; cursor:pointer;" title="Thu nhỏ (Ctrl + lăn chuột xuống)" onclick="specPopupZoom(-0.1)">−</button>
+        <span id="specPopupZoomVal" style="color:#ffe066; font-size:12px; min-width:44px; text-align:center; font-weight:bold;">100%</span>
+        <button class="btn-card" style="background:#444; color:#fff; padding:5px 11px; font-weight:bold; cursor:pointer;" title="Phóng to (Ctrl + lăn chuột lên)" onclick="specPopupZoom(0.1)">+</button>
+        <button class="btn-card" style="background:#444; color:#fff; padding:5px 9px; cursor:pointer;" title="Thu bảng vừa chiều ngang màn hình" onclick="specPopupFit()">↔ Vừa khung</button>
+        <button class="btn-card" style="background:#444; color:#fff; padding:5px 9px; cursor:pointer;" onclick="specPopupZoom(0, 1)">100%</button>
+      </span>
+      <span style="color:#888; font-size:11px;">Kéo chuột / lăn chuột để cuộn</span>
       <button id="specPopupExport" class="btn-card" style="background:#217346; color:#fff; font-weight:bold; padding:6px 14px; cursor:pointer;">📥 Xuất Excel</button>
       <button class="btn-card" style="background:#8b3030; color:#fff; font-weight:bold; padding:6px 14px; cursor:pointer;" onclick="closeSpecTablePopup()">✖ Đóng (Esc)</button>
     </div>
@@ -7360,9 +7496,11 @@ async function pdfPageHasOcr() { return false; }
     document.getElementById('specPopup').style.display = 'block';
     document.body.style.overflow = 'hidden';
     body.scrollTop = 0; body.scrollLeft = 0;
+    _specZoom = 1; specPopupZoom(0, 1);
   }
   function closeSpecTablePopup() {
     if (!_specPopupState) return;
+    { const el = _specZoomTarget(); if (el) el.style.zoom = ''; }
     if (_specPopupState.mode === 'onecell') {
       document.getElementById('specPopupBody').innerHTML = '';
     } else {
@@ -7456,6 +7594,47 @@ async function pdfPageHasOcr() { return false; }
     const d = new Date(), pad = n => String(n).padStart(2, '0');
     XLSX.writeFile(wb, `Spec_1_o_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}.xlsx`);
   }
+
+  let _specZoom = 1;
+  function _specZoomTarget() { const b = document.getElementById('specPopupBody'); return b && (b.querySelector('.spec-table-wrap') || b.querySelector('table')); }
+  function specPopupZoom(delta, absolute) {
+    const el = _specZoomTarget(); if (!el) return;
+    _specZoom = Math.min(2.5, Math.max(0.3, absolute ? absolute : Math.round((_specZoom + delta) * 100) / 100));
+    el.style.zoom = _specZoom;
+    document.getElementById('specPopupZoomVal').textContent = Math.round(_specZoom * 100) + '%';
+  }
+  function specPopupFit() {
+    const el = _specZoomTarget(), body = document.getElementById('specPopupBody'); if (!el) return;
+    el.style.zoom = 1;
+    const w = (el.querySelector('table') || el).scrollWidth;
+    specPopupZoom(0, Math.max(0.3, Math.min(1, (body.clientWidth - 8) / w)));
+    body.scrollLeft = 0;
+  }
+  (function initSpecPopupNav() {
+    const body = document.getElementById('specPopupBody');
+    if (!body) return;
+    body.addEventListener('wheel', e => {
+      if (e.ctrlKey) { e.preventDefault(); specPopupZoom(e.deltaY < 0 ? 0.1 : -0.1); return; }
+      // Bảng thấp (không cuộn dọc được) -> lăn chuột thành cuộn ngang
+      if (!e.shiftKey && Math.abs(e.deltaY) > Math.abs(e.deltaX) && body.scrollHeight <= body.clientHeight + 2 && body.scrollWidth > body.clientWidth) {
+        e.preventDefault(); body.scrollLeft += e.deltaY;
+      }
+    }, { passive: false });
+    let drag = null;
+    body.addEventListener('mousedown', e => {
+      if (e.button !== 0 || e.target.closest('button, a, sup, input, [contenteditable="true"], .pdf-spec-note')) return;
+      drag = { x: e.clientX, y: e.clientY, l: body.scrollLeft, t: body.scrollTop, moved: false };
+    });
+    window.addEventListener('mousemove', e => {
+      if (!drag) return;
+      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 4) return;
+      drag.moved = true; body.style.cursor = 'grabbing';
+      body.scrollLeft = drag.l - dx; body.scrollTop = drag.t - dy;
+      e.preventDefault();
+    });
+    window.addEventListener('mouseup', () => { if (drag) { drag = null; body.style.cursor = ''; } });
+  })();
 
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && _specPopupState) { e.preventDefault(); closeSpecTablePopup(); } });
   document.getElementById('specPopup').addEventListener('mousedown', e => { if (e.target.id === 'specPopup') closeSpecTablePopup(); });
