@@ -4687,11 +4687,73 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                     }
                 }
 
+                // ---- BẢNG DẠNG DANH SÁCH: mỗi DÒNG là 1 model, tiêu đề cột ở trên (vd. ID | OD | CoolingCap(kW) ...) ----
+                for (let loc of matchedLocations) {
+                    const res = extractRowLayoutSpec(matrix, loc, activeParams, fallbackSide);
+                    if (res && res.params.length > bestParams.length) {
+                        bestParams = res.params;
+                        bestType = loc.type; bestHeader = loc.text;
+                        bestPreview = { modelRow: loc.row, modelColIdx: loc.col, headerRow: res.headerRow, specRows: [loc.row], valueCols: res.cols };
+                    }
+                }
+
                 if (bestParams.length > 0) {
                     specData.push({ sheetName: sheetObj.sheetName, params: bestParams, preview: bestPreview, matrix, sheet: sheetObj, matchType: bestType, headerText: bestHeader });
                 }
             }
             return specData;
+        }
+
+        // Bảng danh sách: tìm dòng tiêu đề phía trên (nhiều ô chữ, không phải mã model), ghép thêm tiêu đề nhóm ở dòng trên nữa
+        // (vd. "Rated Capacity (kW)" gộp trên "COOLING"). Mỗi cột khớp tiêu chí -> lấy giá trị ở dòng model.
+        function extractRowLayoutSpec(matrix, loc, activeParams, fallbackSide) {
+            const cell = (r, c) => { const v = (matrix[r] || [])[c]; return v == null ? '' : String(v).replace(/\s+/g, ' ').trim(); };
+            const isText = t => t && !/^[-+]?[\d.,\s]+$/.test(t) && !looksLikeModelCode(t);
+            let hr = -1;
+            for (let r = loc.row - 1; r >= Math.max(0, loc.row - 400); r--) {
+                const row = matrix[r] || [];
+                const texts = row.map((_, c) => cell(r, c)).filter(isText);
+                if (texts.length >= 3 && isText(cell(r, loc.col)) && !row.some(v => looksLikeModelCode(String(v == null ? '' : v)))) { hr = r; break; }
+            }
+            if (hr < 0) return null;
+            const width = Math.max((matrix[hr] || []).length, (matrix[loc.row] || []).length);
+            const groupText = c => {
+                if (hr < 1) return '';
+                for (let k = c; k >= Math.max(0, c - 3); k--) {
+                    const t = cell(hr - 1, k);
+                    if (t) return isText(t) ? t : '';
+                    if (k < c && cell(hr, k) && k !== c && cell(hr - 1, k) === '' && false) break;
+                }
+                return '';
+            };
+            // Dàn của model: theo tiêu đề cột chứa model (ID/Indoor = dàn lạnh, OD/Outdoor = dàn nóng)
+            const colHead = normalizeExcelSearchText(cell(hr, loc.col));
+            let side = /\b(id|idu|indoor|indoor unit|dan lanh|fcu)\b/.test(colHead) ? 'FCU'
+                : /\b(od|odu|outdoor|outdoor unit|dan nong|cdu)\b/.test(colHead) ? 'CDU' : '';
+            side = side || fallbackSide || guessSideFromModel(cell(loc.row, loc.col)) || '';
+            const sideKey = side || 'UNK';
+            const params = [], cols = [];
+            for (let c = 0; c < width; c++) {
+                if (c === loc.col) continue;
+                // "CoolingCap(kW)" -> "Cooling Cap (kW)"
+                const head = [groupText(c), cell(hr, c)].filter(Boolean).join(' ').replace(/([a-z]{2,})([A-Z][a-z])/g, '$1 $2').replace(/\s*\(\s*/g, ' (').trim();
+                if (!head) continue;
+                const raw = cell(loc.row, c);
+                if (!raw) continue;
+                const nl = normalizeExcelSearchText(head);
+                activeParams.forEach(p => {
+                    if (side && p.side && p.side !== side) return;
+                    if (!isRowMatchCheckedParam(nl, p)) return;
+                    let val = cleanSpecValue(raw);
+                    if (isKwParam(p) && /\(\s*w\s*\)/i.test(head)) { const kv = convertWattToKw(raw); if (kv !== null) val = kv; }
+                    if (!val || (isImplausibleKwValue(p, raw) && val === cleanSpecValue(raw))) return;
+                    const label = cleanSpecLabel(head) + ` [${SIDE_NAME[sideKey]}]`;
+                    if (params.some(x => x.pid === p.id)) return;
+                    params.push({ label, value: val, pid: p.id, pname: p.name, side: sideKey, row: loc.row, col: c, rank: paramMatchRank(nl, p) });
+                    cols.push(c);
+                });
+            }
+            return { params, headerRow: hr, cols };
         }
 
         /* ================= 1. TRÍCH XUẤT SPEC: QUÉT MỌI FILE, TỔNG HỢP + BẢNG THEO TỪNG NGUỒN ================= */
@@ -4814,7 +4876,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             legend.style.cssText = 'font-size:11px; color:#aaa; line-height:1.6; padding:2px 4px;';
             legend.innerHTML = `<b style="color:#5bc0be;">Đã quét ${excelDataSheets.length} sheet, tìm thấy ${sourceNames.length} nguồn chứa model:</b><br>` +
                 sourceNames.map(n => { const fi = found.findIndex(f => f.res.sheetName === n); return `<a href="#" class="pdf-spec-note" style="margin-left:0;" onclick="openExcelSpecSource(${fi}); return false;">[${srcNo(n)}]</a> ${srcIsExact(n) ? '✅' : '⚠️'} ${esc(n)}`; }).join('<br>') +
-                '<br><span style="color:#888;">✅ ô tiêu đề đúng model · ⚠️ model nằm chung ô với model khác (tổ hợp), không dùng để điền bảng tổng hợp</span>';
+                '<br><span style="color:#888;">✅ ô tiêu đề đúng model · ⚠️ model nằm chung ô với model khác (tổ hợp), chỉ dùng để bổ sung thông số còn thiếu</span>';
             tabExcel.appendChild(legend);
 
             // ---- BẢNG TỔNG HỢP: chỉ ghép các nguồn khớp chính xác cùng model ----
@@ -4825,9 +4887,9 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                     const exactOnes = cands.filter(f => f.type === 'exact').sort((a, b) => b.cov - a.cov);
                     // Không lấy nguồn khớp một phần nếu đã có nguồn khớp đúng model.
                     // Nguồn khớp đúng được xếp theo độ phủ; nguồn sau chỉ bổ sung thông số còn thiếu.
-                    const selectedSources = exactOnes.length
-                        ? exactOnes
-                        : cands.slice().sort((a, b) => b.cov - a.cov).slice(0, 1);
+                    // Nguồn tổ hợp (vd. "FCFC71DVM/RZFC71EVM") đứng sau nguồn đúng model: chỉ bổ sung thông số còn thiếu
+                    const comboOnes = cands.filter(f => f.type !== 'exact').sort((a, b) => b.cov - a.cov);
+                    const selectedSources = [...exactOnes, ...comboOnes];
                     selectedSources.forEach(f => {
                         f.res.params.forEach(pr => {
                             const key = (pr.pname || stripSideTag(pr.label)) + ` [${SIDE_NAME[pr.side || 'UNK']}]`;
@@ -4844,7 +4906,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                         values,
                         covered: new Set(Object.values(values).map(x => x.pid)).size,
                         note: selectedSources.length
-                            ? `${exactOnes.length ? '✅ đúng model' : '⚠️ chỉ có nguồn tổ hợp'}${usedSources.length > 1 ? ` · bổ sung từ ${usedSources.length} nguồn` : ''}`
+                            ? `${exactOnes.length ? '✅ đúng model' : '⚠️ chỉ có nguồn tổ hợp'}${usedSources.length > 1 ? ` · bổ sung từ ${usedSources.length} nguồn` : ''}${exactOnes.length && usedSources.some(u => !exactOnes.some(f => f.res.sheetName === u)) ? ' (có ⚠️ tổ hợp)' : ''}`
                             : ''
                     };
                 });
