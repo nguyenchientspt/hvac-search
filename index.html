@@ -5660,7 +5660,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             })) }));
             let html = renderSpecCardHtml({
                 tIdx: sumIdx, title: '📊 BẢNG TỔNG HỢP',
-                subtitle: 'Mỗi tiêu chí 1 dòng, gộp từ các trang PDF. Mỗi giá trị có số <span style="color:#ffb74d;">[n]</span>: bấm vào số để mở đúng trang và khoanh vị trí trên PDF. Bảng chi tiết bên dưới giữ nguyên từng dòng như trong catalogue.',
+                subtitle: '',
                 models, headNotes: sumNotes, groups: sumGroups, exportOnclick: `exportSpecTable(${sumIdx})`
             });
 
@@ -5689,7 +5689,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             }) }));
             html += renderSpecCardHtml({
                 tIdx: detIdx, title: `📄 CHI TIẾT TỪNG DÒNG PDF (${rows.length} dòng)`,
-                subtitle: 'Giữ nguyên tên dòng như trong catalogue (→ là tiêu chí mà dòng đó khớp). Nút Xuất Excel ở bảng này xuất kèm danh sách nguồn PDF / trang.',
+                subtitle: '',
                 models, groups: detGroups, exportOnclick: 'exportPdfSpecBlocks()'
             });
             box.innerHTML = html;
@@ -5837,7 +5837,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                 window.pdfSpecHiddenKeys = new Set();
                 let html = `<div style="padding:10px;">
                     <div style="margin-bottom:8px;"><b class="pdf-spec-result-count" style="color:#5bc0be;">Bảng tổng hợp · ${resultRows.length} dòng · ${models.length} model đã nhập</b>
-                    <div style="font-size:11px;color:#aaa;margin-top:3px;">Đang lọc theo: ${esc(selectedCriteria.join(', '))} · Chỉ hiện model bạn nhập; đối chiếu với catalogue gốc.</div></div>
+                    </div>
                     <div id="pdfSpecLegend" style="font-size:11px;color:#bbb;line-height:1.6;background:#1b2630;border:1px solid #334;border-radius:4px;padding:6px 8px;margin-bottom:8px;max-height:120px;overflow:auto;"></div>
                     <div id="pdfSpecCards" style="display:flex;flex-direction:column;gap:12px;"></div>
                 </div>`;
@@ -7633,7 +7633,7 @@ async function pdfPageHasOcr() { return false; }
         const wide = w.scrollWidth > w.clientWidth + 4;
         if (wide && !has) {
           const d = document.createElement('div'); d.className = 'spec-scroll-btns';
-          d.innerHTML = '<button type="button" onclick="specWrapScroll(this,-1)">◀</button><button type="button" onclick="specWrapScroll(this,1)">▶</button><span>Bảng còn rộng sang phải — kéo thanh cuộn, kéo chuột, hoặc bấm ◀ ▶ (hoặc ⛶ Phóng to)</span>';
+          d.innerHTML = '<button type="button" onclick="specWrapScroll(this,-1)">◀</button><button type="button" onclick="specWrapScroll(this,1)">▶</button>';
           w.parentNode.insertBefore(d, w);
         } else if (!wide && has) w.previousElementSibling.remove();
       });
