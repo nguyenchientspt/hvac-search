@@ -5028,7 +5028,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                     const nv = convertByUnitPref(stripSideTag(k), c.values[k].v);
                     if (nv !== null) c.values[k] = Object.assign({}, c.values[k], { v: nv });
                 }));
-                buildTable('📊 BẢNG TỔNG HỢP', 'Với cùng model khớp chính xác, bảng sẽ bổ sung thông số còn thiếu từ nguồn khác. Mỗi giá trị có số <span style="color:#ffb74d;">[n]</span>: bấm vào số để mở tài liệu/sheet nguồn và khoanh đúng ô. Nếu chỉ khớp model dạng tổ hợp, chỉ dùng một nguồn tốt nhất.', mergedLabels, mergedCols, true);
+                buildTable('📊 BẢNG TỔNG HỢP', '', mergedLabels, mergedCols, true);
             }
 
             // ---- MỖI NGUỒN 1 BẢNG: để bạn so sánh và tự chọn nguồn đáng tin ----
@@ -5044,7 +5044,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                 colsInSrc.forEach(c => Object.keys(c.values).forEach(l => { if (!labels.includes(l)) labels.push(l); }));
                 const _ord = k => { const nm = stripSideTag(k), sd = sideOfLabel(k); let i = activeParams.findIndex(p => p.name === nm && p.side === sd); if (i < 0) i = activeParams.findIndex(p => p.name === nm); return i < 0 ? 999 : i; };
                 labels.sort((a, b) => (SIDE_ORDER.indexOf(sideOfLabel(a)) - SIDE_ORDER.indexOf(sideOfLabel(b))) || (_ord(a) - _ord(b)));
-                buildTable(`📄 NGUỒN [${srcNo(sn)}] ${srcIsExact(sn) ? '✅' : '⚠️'}`, esc(sn) + ' · bấm số <span style="color:#ffb74d;">[n]</span> trong ô để xem đúng vị trí trên tài liệu', labels, colsInSrc, true);
+                buildTable(`📄 NGUỒN [${srcNo(sn)}] ${srcIsExact(sn) ? '✅' : '⚠️'}`, esc(sn), labels, colsInSrc, true);
             });
 
             const firstIdx = Math.max(0, found.findIndex(f => f.res.sheetName === sourceNames[0]));
