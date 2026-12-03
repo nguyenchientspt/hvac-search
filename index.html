@@ -5660,7 +5660,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             })) }));
             let html = renderSpecCardHtml({
                 tIdx: sumIdx, title: '📊 BẢNG TỔNG HỢP',
-                subtitle: 'Mỗi tiêu chí 1 dòng, gộp từ các trang PDF. Mỗi giá trị có số <span style="color:#ffb74d;">[n]</span>: bấm vào số để mở đúng trang và khoanh vị trí trên PDF. Bảng chi tiết bên dưới giữ nguyên từng dòng như trong catalogue.',
+                subtitle: '',
                 models, headNotes: sumNotes, groups: sumGroups, exportOnclick: `exportSpecTable(${sumIdx})`
             });
 
@@ -5689,7 +5689,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             }) }));
             html += renderSpecCardHtml({
                 tIdx: detIdx, title: `📄 CHI TIẾT TỪNG DÒNG PDF (${rows.length} dòng)`,
-                subtitle: 'Giữ nguyên tên dòng như trong catalogue (→ là tiêu chí mà dòng đó khớp). Nút Xuất Excel ở bảng này xuất kèm danh sách nguồn PDF / trang.',
+                subtitle: '',
                 models, groups: detGroups, exportOnclick: 'exportPdfSpecBlocks()'
             });
             box.innerHTML = html;
@@ -5837,7 +5837,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                 window.pdfSpecHiddenKeys = new Set();
                 let html = `<div style="padding:10px;">
                     <div style="margin-bottom:8px;"><b class="pdf-spec-result-count" style="color:#5bc0be;">Bảng tổng hợp · ${resultRows.length} dòng · ${models.length} model đã nhập</b>
-                    <div style="font-size:11px;color:#aaa;margin-top:3px;">Đang lọc theo: ${esc(selectedCriteria.join(', '))} · Chỉ hiện model bạn nhập; đối chiếu với catalogue gốc.</div></div>
+                    </div>
                     <div id="pdfSpecLegend" style="font-size:11px;color:#bbb;line-height:1.6;background:#1b2630;border:1px solid #334;border-radius:4px;padding:6px 8px;margin-bottom:8px;max-height:120px;overflow:auto;"></div>
                     <div id="pdfSpecCards" style="display:flex;flex-direction:column;gap:12px;"></div>
                 </div>`;
@@ -7453,9 +7453,19 @@ async function pdfPageHasOcr() { return false; }
         initDoubleClickCopy();
     </script>
 <style>#specPopup .onecell-table td, #specPopup .onecell-table th { width:auto; }</style>
-<style>.spec-table-wrap .excel-table th, .spec-table-wrap .excel-table td { width:auto; }</style>
-<div id="specPopup" style="display:none; position:fixed; inset:0; z-index:99999; background:rgba(0,0,0,.72); padding:18px;">
-  <div style="background:#16211a; border:1px solid #4CAF50; border-radius:8px; height:100%; display:flex; flex-direction:column; box-shadow:0 8px 40px rgba(0,0,0,.6);">
+<style>.spec-table-wrap .excel-table th, .spec-table-wrap .excel-table td { width:auto; }
+.spec-table-wrap { overflow-x: scroll !important; scrollbar-width: auto; scrollbar-color: #4CAF50 #14201a; cursor: grab; }
+#specPopup .spec-table-wrap { overflow: visible !important; cursor: inherit; }
+.spec-table-wrap::-webkit-scrollbar, #specPopupBody::-webkit-scrollbar { height: 16px; width: 16px; background: #14201a; }
+.spec-table-wrap::-webkit-scrollbar-track, #specPopupBody::-webkit-scrollbar-track { background: #14201a; border-radius: 8px; }
+.spec-table-wrap::-webkit-scrollbar-thumb, #specPopupBody::-webkit-scrollbar-thumb { background: #4CAF50; border-radius: 8px; border: 3px solid #14201a; min-width: 40px; min-height: 40px; }
+.spec-table-wrap::-webkit-scrollbar-thumb:hover, #specPopupBody::-webkit-scrollbar-thumb:hover { background: #81c784; }
+#specPopupBody { scrollbar-width: auto; scrollbar-color: #4CAF50 #14201a; overflow: scroll !important; }
+.spec-scroll-btns { display:flex; gap:6px; align-items:center; margin:4px 0; font-size:11px; color:#9ccc9c; }
+.spec-scroll-btns button { background:#2a3a30; color:#cfe8cf; border:1px solid #3f5f48; border-radius:4px; padding:2px 10px; cursor:pointer; font-size:12px; font-weight:bold; }
+.spec-scroll-btns button:hover { background:#3a6ea5; color:#fff; }</style>
+<div id="specPopup" style="display:none; position:fixed; inset:0; z-index:99999; background:rgba(0,0,0,.72); padding:18px; box-sizing:border-box;">
+  <div style="background:#16211a; border:1px solid #4CAF50; border-radius:8px; height:100%; box-sizing:border-box; overflow:hidden; display:flex; flex-direction:column; box-shadow:0 8px 40px rgba(0,0,0,.6);">
     <div style="display:flex; align-items:center; gap:8px; padding:8px 12px; border-bottom:1px solid #334d3d;">
       <b id="specPopupTitle" style="color:#4CAF50; font-size:14px; flex:1;">📊 BẢNG TỔNG HỢP</b>
       <span style="display:flex; align-items:center; gap:4px;">
@@ -7469,7 +7479,7 @@ async function pdfPageHasOcr() { return false; }
       <button id="specPopupExport" class="btn-card" style="background:#217346; color:#fff; font-weight:bold; padding:6px 14px; cursor:pointer;">📥 Xuất Excel</button>
       <button class="btn-card" style="background:#8b3030; color:#fff; font-weight:bold; padding:6px 14px; cursor:pointer;" onclick="closeSpecTablePopup()">✖ Đóng (Esc)</button>
     </div>
-    <div id="specPopupBody" style="flex:1; overflow:auto; padding:0;"></div>
+    <div id="specPopupBody" style="flex:1; min-height:0; overflow:auto; padding:0;"></div>
   </div>
 </div>
 <script>
@@ -7610,6 +7620,40 @@ async function pdfPageHasOcr() { return false; }
     specPopupZoom(0, Math.max(0.3, Math.min(1, (body.clientWidth - 8) / w)));
     body.scrollLeft = 0;
   }
+  function specWrapScroll(btn, dir) {
+    const card = btn.closest('.excel-card'), w = card && card.querySelector('.spec-table-wrap'); if (!w) return;
+    w.scrollBy({ left: dir * Math.max(200, w.clientWidth * 0.7), behavior: 'smooth' });
+  }
+  (function initInlineSpecScroll() {
+    // thêm hàng nút ◀ ▶ trên mỗi bảng khi bảng rộng hơn khung
+    function decorate() {
+      document.querySelectorAll('.excel-card .spec-table-wrap').forEach(w => {
+        if (w.closest('#specPopup')) return;
+        const has = w.previousElementSibling && w.previousElementSibling.classList.contains('spec-scroll-btns');
+        const wide = w.scrollWidth > w.clientWidth + 4;
+        if (wide && !has) {
+          const d = document.createElement('div'); d.className = 'spec-scroll-btns';
+          d.innerHTML = '<button type="button" onclick="specWrapScroll(this,-1)">◀</button><button type="button" onclick="specWrapScroll(this,1)">▶</button>';
+          w.parentNode.insertBefore(d, w);
+        } else if (!wide && has) w.previousElementSibling.remove();
+      });
+    }
+    new MutationObserver(() => { clearTimeout(decorate._t); decorate._t = setTimeout(decorate, 120); }).observe(document.body, { childList: true, subtree: true });
+    window.addEventListener('resize', () => setTimeout(decorate, 150));
+    let drag = null;
+    document.addEventListener('mousedown', e => {
+      const w = e.target.closest && e.target.closest('.spec-table-wrap');
+      if (!w || w.closest('#specPopup') || e.button !== 0 || e.target.closest('button, a, sup, input, [contenteditable="true"], .pdf-spec-note')) return;
+      if (e.offsetX > w.clientWidth || e.offsetY > w.clientHeight) return;
+      drag = { w, x: e.clientX, l: w.scrollLeft, moved: false };
+    });
+    window.addEventListener('mousemove', e => {
+      if (!drag) return; const dx = e.clientX - drag.x;
+      if (!drag.moved && Math.abs(dx) < 4) return;
+      drag.moved = true; drag.w.style.cursor = 'grabbing'; drag.w.scrollLeft = drag.l - dx; e.preventDefault();
+    });
+    window.addEventListener('mouseup', () => { if (drag) { drag.w.style.cursor = ''; drag = null; } });
+  })();
   (function initSpecPopupNav() {
     const body = document.getElementById('specPopupBody');
     if (!body) return;
