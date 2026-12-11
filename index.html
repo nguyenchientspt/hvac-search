@@ -2451,7 +2451,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
         function fileIdxKey(f) { return IDX_PREFIX + (f.webkitRelativePath || f.name); }
         function fileSig(f) { return `${f.size || 0}_${f.lastModified || 0}`; }
         function legacyIdxKey(f) { return `${f.name}_${f.size || 0}_${f.lastModified || 0}_v3_CleanGhost`; }
-        function hasIndex(f) { const e = pdfIndex.get(fileIdxKey(f)); return !!(e && e.sig === fileSig(f) && (e.ocrv === OCR_VER || !e.pages.some(ocrPageNeeds))); }
+        function hasIndex(f) { const e = pdfIndex.get(fileIdxKey(f)); return !!(e && e.sig === fileSig(f)); }   // trang ảnh chưa OCR: OCR nền riêng (runBackgroundOcr)
         function countIndexedFiles() { let n = 0; for (const f of allMasterFiles) if (hasIndex(f)) n++; return n; }
 
         function hydrateIndexPages(pages) {
@@ -2620,7 +2620,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                     await new Promise(r => setTimeout(r, 0));
                 }
                 let ocrDone = true;
-                try { ocrDone = await ocrReapplyToPages(file, pages, pdf, shouldStop); } catch (e) { console.warn('OCR', e); }   // trang ảnh -> tự OCR (1 lần, lưu lại)
+                try { ocrDone = await ocrReapplyToPages(file, pages, null, shouldStop); } catch (e) { console.warn('OCR', e); }   // ghép chữ OCR đã có; trang ảnh chưa đọc -> OCR nền sau
                 if (shouldStop && shouldStop()) return null;
                 const ocrv = ocrDone ? OCR_VER : 0;
                 pdfIndex.set(key, { sig, pages, ocrv });
@@ -2654,7 +2654,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             if (!allMasterFiles.length) return;
             await indexLoadPromise;
             const files = allMasterFiles.filter(f => !hasIndex(f));
-            if (!files.length) { updateStatusUI('✅ Tất cả PDF đã có trong chỉ mục, tìm kiếm chạy tức thì.'); return; }
+            if (!files.length && !ocrPendingFiles().length) { updateStatusUI('✅ Tất cả PDF đã có trong chỉ mục, tìm kiếm chạy tức thì.'); return; }
 
             bgIndexing = true; cancelBgIndex = false;
             let next = 0, done = 0;
@@ -2670,10 +2670,16 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                     updateStatusUI(`⚡ Đang lập chỉ mục ${done}/${files.length} file mới...`);
                 }
             };
-            await Promise.all(Array.from({ length: scanConcurrency() }, worker));
+            if (files.length) await Promise.all(Array.from({ length: scanConcurrency() }, worker));
+            if (files.length) initVocabulary();
+            let ocrN = 0;
+            if (!cancelBgIndex && ocrPendingFiles().length) {
+                updateStatusUI('✅ Đã lập chỉ mục chữ — tìm kiếm dùng được ngay. 🔤 Bắt đầu OCR nền các trang ảnh...');
+                try { ocrN = await runBackgroundOcr((d, t) => { if (btn && !cancelBgIndex) btn.innerText = `⏹️ Dừng OCR (${d}/${t} trang)`; }); } catch (e) { console.warn('OCR nền', e); }
+            }
             bgIndexing = false;
-            updateStatusUI(cancelBgIndex ? 'Đã dừng lập chỉ mục (phần đã quét vẫn được lưu).' : '✅ Đã lập chỉ mục xong, các lần mở sau không quét lại.');
-            initVocabulary();
+            updateStatusUI(cancelBgIndex ? 'Đã dừng lập chỉ mục (phần đã quét/OCR vẫn được lưu, lần sau làm tiếp).' : `✅ Đã lập chỉ mục xong${ocrN ? `, OCR ${ocrN} trang ảnh` : ''}. Các lần mở sau không quét lại.`);
+            if (ocrN) initVocabulary();
         }
 
         async function saveSourceHandle(key, value) {
@@ -6715,7 +6721,14 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
             return u;
         }
-        function ocrPoolSize() { return Math.max(1, Math.min(4, Math.floor((navigator.hardwareConcurrency || 4) / 2))); }
+        // Số luồng OCR: chừa 1 nhân cho giao diện; mỗi luồng cần ~200 MB RAM
+        function ocrPoolSize() {
+            const cpu = (navigator.hardwareConcurrency || 4) - 1, ram = navigator.deviceMemory ? Math.max(1, Math.floor(navigator.deviceMemory) - 2) : 4;
+            return Math.max(1, Math.min(6, cpu, ram));
+        }
+        // Dựng ảnh trang 300dpi rất tốn RAM -> mỗi lúc chỉ dựng 1 trang (các luồng OCR vẫn đọc song song)
+        let _ocrRenderChain = Promise.resolve();
+        function ocrRenderLocked(fn) { const r = _ocrRenderChain.then(fn); _ocrRenderChain = r.catch(() => {}); return r; }
         function getOcrPool() {
             if (_ocrPoolPromise) return _ocrPoolPromise;
             _ocrPoolPromise = (async () => {
@@ -6728,7 +6741,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                 const workers = await Promise.all(Array.from({ length: n }, async () => {
                     const w = await Tesseract.createWorker([{ code: 'eng', data: eng }], 1,
                         { workerPath, corePath, workerBlobURL: false, cacheMethod: 'none', gzip: true });
-                    await w.setParameters({ tessedit_pageseg_mode: '3', user_defined_dpi: String(OCR_DPI) });
+                    await w.setParameters({ tessedit_pageseg_mode: '3', user_defined_dpi: String(OCR_DPI), tessedit_do_invert: '0' });
                     return w;
                 }));
                 return { workers, idle: workers.slice(), waiters: [] };
@@ -6799,20 +6812,12 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             for (let i = 0; i < N; i++) { const v = g[i]; out[i] = (kill[i] || v >= 235) ? 255 : (v * 0.55) | 0; }
             return out;
         }
-        // Ảnh BMP xám 8-bit của dải hàng y0..y1 (Tesseract đọc thẳng, không phải nén PNG)
+        // Ảnh xám PGM (P5) của dải hàng y0..y1: Tesseract đọc thẳng, không phải giải nén/chuyển đổi (BMP bị chuyển qua JS rất chậm & tốn RAM)
         function ocrBmp(gray, W, y0, y1) {
-            const H = y1 - y0, rowLen = (W + 3) & ~3, off = 54 + 1024, size = off + rowLen * H;
-            const out = new Uint8Array(size), dv = new DataView(out.buffer);
-            out[0] = 0x42; out[1] = 0x4D; dv.setUint32(2, size, true); dv.setUint32(10, off, true);
-            dv.setUint32(14, 40, true); dv.setInt32(18, W, true); dv.setInt32(22, H, true);
-            dv.setUint16(26, 1, true); dv.setUint16(28, 8, true); dv.setUint32(34, rowLen * H, true);
-            dv.setInt32(38, 11811, true); dv.setInt32(42, 11811, true); dv.setUint32(46, 256, true);
-            for (let i = 0; i < 256; i++) { out[54 + i * 4] = i; out[55 + i * 4] = i; out[56 + i * 4] = i; }
-            for (let y = 0; y < H; y++) {
-                const dst = off + (H - 1 - y) * rowLen;
-                out.set(gray.subarray((y0 + y) * W, (y0 + y + 1) * W), dst);
-                if (rowLen > W) out.fill(255, dst + W, dst + rowLen);
-            }
+            const head = new TextEncoder().encode(`P5\n${W} ${y1 - y0}\n255\n`);
+            const out = new Uint8Array(head.length + W * (y1 - y0));
+            out.set(head, 0);
+            out.set(gray.subarray(y0 * W, y1 * W), head.length);
             return out;
         }
 
@@ -6944,15 +6949,16 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             return ocrWithSlot(async () => {
                 const base = page.rotate || 0;
                 const vp1 = page.getViewport({ scale: 1, rotation: base });
-                const small = await ocrRenderGray(page, base, 1200 / Math.max(vp1.width, vp1.height));
+                const small = await ocrRenderLocked(() => ocrRenderGray(page, base, 1200 / Math.max(vp1.width, vp1.height)));
+                // Trang trắng / gần như trắng -> bỏ qua, không OCR
+                let ink = 0; for (let i = 0; i < small.g.length; i++) if (small.g[i] < 200) ink++;
+                if (ink < small.g.length * 0.0015) return { rot: base, W: Math.round(vp1.width * 10) / 10, H: Math.round(vp1.height * 10) / 10, words: [] };
                 const vertical = ocrTextIsVertical(small);
                 let scale = OCR_DPI / 72;
                 if (vp1.width * vp1.height * scale * scale > OCR_MAX_PIXELS) scale = Math.sqrt(OCR_MAX_PIXELS / (vp1.width * vp1.height));
                 const tryRot = async extra => {
                     const rot = (base + extra) % 360;
-                    const img = await ocrRenderGray(page, rot, scale);
-                    const gray = ocrCleanGray(img);
-                    img.g = null;
+                    const { img, gray } = await ocrRenderLocked(async () => { const im = await ocrRenderGray(page, rot, scale); const gr = ocrCleanGray(im); im.g = null; return { img: im, gray: gr }; });
                     // (Chia dải đọc song song làm Tesseract tách dòng bảng kém hơn -> đọc cả trang; tăng tốc bằng cách đọc nhiều trang song song)
                     const n = 1;
                     const ov = Math.round(OCR_DPI * 0.55), step = Math.ceil(img.H / Math.max(1, n));
@@ -6972,7 +6978,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                     return { rot, W: Math.round(vp.width * 10) / 10, H: Math.round(vp.height * 10) / 10, words, score: parts.reduce((a, p) => a + p.score, 0) };
                 };
                 let best = await tryRot(vertical ? 90 : 0);
-                if (best.score < Math.max(8, best.words.length * 0.08)) {   // đọc kém -> thử chiều xoay ngược lại
+                if (best.words.length >= 20 && best.score < Math.max(8, best.words.length * 0.08)) {   // nhiều chữ nhưng đọc kém -> thử chiều xoay ngược lại
                     const alt = await tryRot(vertical ? 270 : 180);
                     if (alt.score > best.score) best = alt;
                 }
@@ -7001,7 +7007,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             const e = await ocrLoadEntry(file);
             const todo = need.filter(p => !e.pages[p.pageNum]);
             if (todo.length && pdf && !_ocrDisabledReason) {
-                _ocrProgress.total += todo.length;
+                if (!_ocrProgress.fixed) _ocrProgress.total += todo.length;
                 let saveTimer = null;
                 await Promise.all(todo.map(async p => {
                     if (shouldStop && shouldStop()) return;
@@ -7010,12 +7016,12 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                         try { e.pages[p.pageNum] = await ocrOnePage(page); } finally { try { page.cleanup(); } catch (er) {} }
                     } catch (err) { console.warn('OCR trang', p.pageNum, err); if (_ocrDisabledReason) return; }
                     _ocrProgress.done++;
-                    ocrStatus(`🔤 Đang OCR trang ảnh: ${_ocrProgress.done}/${_ocrProgress.total} · ${file.name} trang ${p.pageNum}`);
+                    ocrStatus(`🔤 Đang OCR nền trang ảnh ${_ocrProgress.done}/${_ocrProgress.total} · ${file.name} tr.${p.pageNum} — tìm kiếm vẫn dùng được, trang ảnh có kết quả khi OCR xong`);
                     clearTimeout(saveTimer); saveTimer = setTimeout(() => ocrSaveEntry(file, e), 400);
                 }));
                 clearTimeout(saveTimer);
                 await ocrSaveEntry(file, e);
-                if (_ocrProgress.done >= _ocrProgress.total) { ocrStatus(`✅ OCR xong ${_ocrProgress.total} trang ảnh (lưu lại, lần sau không đọc lại).`); _ocrProgress = { done: 0, total: 0 }; }
+
             }
             need.forEach(p => {
                 const pg = e.pages[p.pageNum];
@@ -7154,6 +7160,58 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                 const c = t.replace(/^[^\w]+|[^\w]+$/g, '');
                 return c && !matchModelCell(c, model) && ocrMatchesModel(c, model) ? t.replace(c, model.toUpperCase()) : t;
             });
+        }
+
+        // Giai đoạn 2 của lập chỉ mục: OCR nền các trang ảnh (sau khi mọi file đã có chỉ mục chữ -> tìm kiếm không phải chờ OCR)
+        function ocrPendingFiles() {
+            return (allMasterFiles || []).filter(f => {
+                const e = pdfIndex.get(fileIdxKey(f));
+                return e && e.sig === fileSig(f) && e.ocrv !== OCR_VER && e.pages.some(ocrPageNeeds);
+            });
+        }
+        async function ocrIndexFile(file, shouldStop) {
+            const key = fileIdxKey(file), e = pdfIndex.get(key);
+            if (!e) return;
+            const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(await file.arrayBuffer()), ...PDF_JS_CONFIG });
+            try {
+                const pdf = await loadingTask.promise;
+                const done = await ocrReapplyToPages(file, e.pages, pdf, shouldStop);
+                if (done) e.ocrv = OCR_VER;
+                putIndexEntries([{ key, value: { sig: e.sig, ocrv: e.ocrv || 0, pages: e.pages.map(p => ({ pageNum: p.pageNum, fullText: p.fullText })) } }]);
+            } finally { try { loadingTask.destroy(); } catch (er) {} }
+        }
+        async function runBackgroundOcr(setBtn) {
+            if (_ocrDisabledReason) return 0;
+            const files = ocrPendingFiles();
+            if (!files.length) return 0;
+            let pagesTotal = 0;
+            for (const f of files) {
+                const e = await ocrLoadEntry(f);
+                pagesTotal += pdfIndex.get(fileIdxKey(f)).pages.filter(p => ocrPageNeeds(p) && !e.pages[p.pageNum]).length;
+            }
+            _ocrProgress = { done: 0, total: pagesTotal, fixed: true };
+            let next = 0;
+            const run = async () => {
+                while (!cancelBgIndex && !_ocrDisabledReason) {
+                    const i = next++;
+                    if (i >= files.length) break;
+                    try { await ocrIndexFile(files[i], () => cancelBgIndex); } catch (er) { console.warn('OCR nền', er); }
+                    if (setBtn) setBtn(_ocrProgress.done, pagesTotal);
+                }
+            };
+            if (setBtn) setBtn(0, pagesTotal);
+            const tick = setInterval(() => { if (setBtn) setBtn(_ocrProgress.done, pagesTotal); }, 1000);
+            try { await Promise.all(Array.from({ length: Math.min(files.length, ocrPoolSize()) }, run)); }
+            finally { clearInterval(tick); }
+            const n = _ocrProgress.done;
+            _ocrProgress = { done: 0, total: 0 };
+            if (n && !cancelBgIndex) {
+                const bar = document.getElementById('searchStatusBar');
+                if (bar && bar.innerText.trim() && !bar.querySelector('.ocr-retry')) {
+                    bar.insertAdjacentHTML('beforeend', ` <button class="ocr-retry" onclick="this.remove(); searchMain()" style="margin-left:8px; background:#1565c0; color:#fff; border:0; border-radius:4px; padding:3px 10px; cursor:pointer;">🔄 Đã OCR xong thêm ${n} trang ảnh — bấm để tìm lại</button>`);
+                }
+            }
+            return n;
         }
 
 
