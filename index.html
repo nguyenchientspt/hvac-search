@@ -5199,6 +5199,22 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                 return result + separator + item.text;
             }, '').replace(/\s+/g, ' ').trim();
 
+            const COMBO_LABEL_RE = /\b(to hop|ket hop|tong hop|combination|combo|module|modul)\b/;
+            const isDashTok = t => /^[—–\-_]+$/.test(String(t).trim());
+            // Dòng chỉ gồm mã model / gạch ngang ở các cột, nhãn trống hoặc "Tổ hợp kết nối"
+            const lineLabelNorm = (line, cut) => normalizeExcelSearchText(line.items.filter(it => it.x + it.width / 2 < cut).map(it => it.text).join(' '));
+            const isComboLine = (idx, cut) => {
+                const line = lines[idx];
+                if (!line) return false;
+                const vals = line.items.filter(it => it.x + it.width / 2 >= cut);
+                if (!vals.length || !vals.every(it => pdfSpecAnyModelToken(it.text) || isDashTok(it.text))) return false;
+                const lbl = lineLabelNorm(line, cut);
+                if (COMBO_LABEL_RE.test(lbl)) return true;
+                if (lbl) return false;
+                // không nhãn: nằm ngay dưới 1 dòng tên model / tổ hợp
+                const above = lines[idx - 1];
+                return !!above && above.y - line.y < 30 && above.items.some(it => pdfSpecAnyModelToken(it.text));
+            };
             for (let h = 0; h < lines.length; h++) {
                 const headerLine = lines[h];
                 const modelCells = headerLine.items.map(item => ({
@@ -5208,6 +5224,8 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                 })).filter(cell => cell.name);
                 const wanted = modelCells.filter(cell => cell.requestedName);
                 if (!wanted.length || seenHeaders.has(h)) continue;
+                // model chỉ nằm trong dòng "Tổ hợp kết nối" của bảng khác -> không phải cột của model đó
+                if (isComboLine(h, Math.min(...modelCells.map(cell => cell.center)) - 40)) continue;
                 seenHeaders.add(h);
 
                 const uniqueCells = [];
@@ -5450,6 +5468,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                 for (let r = h - 1; r >= 0 && r >= h - 60; r--) {
                     const line = lines[r];
                     if (line.y - prevYUp > 28 && upRows.length >= 2) break;
+                    if (line.y - prevYUp > 45) break;
                     prevYUp = line.y;
                     if (line.items.some(item => pdfSpecAnyModelToken(item.text))) { stoppedByForeign = true; break; }
                     const built = makeRow(line, r);
@@ -5485,6 +5504,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                             });
                             continue;
                         }
+                        if (isComboLine(r, firstCenter - 40)) continue;
                         // Mã linh kiện (quạt DFH03B1VB, máy nén, bo mạch...) không cùng họ với model đang tìm -> chỉ là 1 dòng thông số, đọc tiếp
                         const fam = t => (compactModelCode(t).match(/^[a-z]+/) || [''])[0];
                         const wantFams = new Set(blockModels.map(fam));
