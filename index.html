@@ -828,11 +828,17 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             if (activeModels.length > 0 && document.getElementById('btnTabExcel').classList.contains('active')) extractExcelOnly();
         }
 
+        // Bấm nhiều ô liên tiếp: chỉ trích lại bảng 1 lần sau khi ngừng bấm (trích lại mỗi lần bấm làm đơ khi nhiều file)
+        let _reExtractTimer = null;
+        function reExtractSoon() {
+            clearTimeout(_reExtractTimer);
+            _reExtractTimer = setTimeout(() => { _reExtractTimer = null; reExtractIfExcelTabOpen(); }, 700);
+        }
         function updateParamState(pID, isChecked) {
             const p = userSpecParams.find(x => x.id === pID);
             if (p) p.checked = isChecked;
             saveDataToLocalStorage();
-            reExtractIfExcelTabOpen();
+            reExtractSoon();
         }
 
         function addNewParam(side) {
@@ -865,7 +871,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             userSpecParams.forEach(p => { if (p.side === side) p.checked = boolVal; });
             saveDataToLocalStorage();
             renderParamsUI();
-            reExtractIfExcelTabOpen();
+            reExtractSoon();
         }
 
         /* Nhận biết dàn từ một đoạn chữ đã normalize (không dấu): "kich thuoc dan nong" => CDU */
@@ -6105,10 +6111,21 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             ws['!margins'] = { left: 0.3, right: 0.3, top: 0.5, bottom: 0.5, header: 0.2, footer: 0.2 };
             const wb = XLSX.utils.book_new();
             XLSX.utils.book_append_sheet(wb, ws, 'PDF_Spec');
-            XLSX.writeFile(wb, 'Trich_Xuat_Spec_PDF.xlsx');
+            XLSX.writeFile(wb, specExportName('SpecPDF', models));
         }
 
         /* ================= 2. XUẤT RA FILE EXCEL (DÀN NGANG) ================= */
+        // Tên file gọn: Spec_<model đầu>_<số model>model_<ngày>.xlsx
+        function specExportName(prefix, models) {
+            const list = [...new Set((models || []).map(m => String(m || '').trim()).filter(Boolean))];
+            const safe = v => v.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24);
+            const d = new Date(), pad = n => String(n).padStart(2, '0');
+            const parts = [prefix];
+            if (list.length) parts.push(safe(list[0]) || 'model');
+            if (list.length > 1) parts.push(list.length + 'model');
+            parts.push(`${pad(d.getDate())}-${pad(d.getMonth() + 1)}-${String(d.getFullYear()).slice(2)}`);
+            return parts.join('_') + '.xlsx';
+        }
         function exportSpecCardToExcel() {
             const allResults = window.latestExcelResults || [];
             if (allResults.length === 0) return;
@@ -6194,7 +6211,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             ws["!rows"] = [{ hpt: 28 }, { hpt: 18 }, { hpt: 6 }, { hpt: 26 }];
 
             XLSX.utils.book_append_sheet(wb, ws, "Bang_Spec");
-            XLSX.writeFile(wb, `Spec_SoSanh_${uniqueColumns.map(c => c.name).join('_')}.xlsx`);
+            XLSX.writeFile(wb, specExportName('Spec', uniqueColumns.map(c => c.name)));
         }
 
         /* ================= PREVIEW VÀ HIGHLIGHT Ô EXCEL ================= */
@@ -6763,6 +6780,86 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             finally { const n = _ocrSlots.q.shift(); if (n) n(); else _ocrSlots.free++; }
         }
 
+        // ---------- Đang thao tác thì tạm dừng OCR nền (dựng ảnh trang chiếm luồng giao diện) ----------
+        let _ocrLastInput = 0;
+        ['pointerdown', 'keydown', 'wheel', 'touchstart', 'input'].forEach(t => window.addEventListener(t, () => { _ocrLastInput = performance.now(); }, { capture: true, passive: true }));
+        window.addEventListener('scroll', () => { _ocrLastInput = performance.now(); }, { capture: true, passive: true });
+        async function ocrWaitIdle() { while (performance.now() - _ocrLastInput < 1200) await new Promise(r => setTimeout(r, 250)); }
+
+        // ---------- Luồng phụ xử lý ảnh ----------
+        let _ocrImgWorker = null, _ocrImgSeq = 0, _ocrImgFail = false;
+        const _ocrImgCb = new Map();
+        function ocrImgWorker() {
+            if (_ocrImgWorker || _ocrImgFail) return _ocrImgWorker;
+            try {
+                const src = `const OCR_DPI = ${OCR_DPI};\n${ocrTextIsVertical}\n${ocrCleanGray}\n${ocrBmp}\n` + `
+                    onmessage = e => {
+                        const { id, mode, buf, W, H } = e.data;
+                        try {
+                            const rgba = new Uint8Array(buf), N = W * H, g = new Uint8Array(N);
+                            for (let i = 0, j = 0; j < N; i += 4, j++) g[j] = (rgba[i] * 77 + rgba[i + 1] * 150 + rgba[i + 2] * 29) >> 8;
+                            if (mode === 'probe') {
+                                let ink = 0; for (let i = 0; i < N; i++) if (g[i] < 200) ink++;
+                                postMessage({ id, ink: ink / N, vertical: ink ? ocrTextIsVertical({ W, H, g }) : false });
+                            } else {
+                                const pgm = ocrBmp(ocrCleanGray({ W, H, g }), W, 0, H);
+                                postMessage({ id, pgm }, [pgm.buffer]);
+                            }
+                        } catch (err) { postMessage({ id, error: String(err && err.message || err) }); }
+                    };`;
+                const w = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+                w.onmessage = e => { const cb = _ocrImgCb.get(e.data.id); if (cb) { _ocrImgCb.delete(e.data.id); cb(e.data); } };
+                w.onerror = () => { _ocrImgFail = true; _ocrImgWorker = null; _ocrImgCb.forEach(cb => cb({ error: 'worker' })); _ocrImgCb.clear(); };
+                _ocrImgWorker = w;
+            } catch (e) { _ocrImgFail = true; }
+            return _ocrImgWorker;
+        }
+        function ocrImgJob(mode, img) {
+            const w = ocrImgWorker();
+            if (!w) return Promise.resolve(null);
+            const id = ++_ocrImgSeq;
+            return new Promise(res => {
+                _ocrImgCb.set(id, d => res(d && !d.error ? d : null));
+                w.postMessage({ id, mode, buf: img.buf, W: img.W, H: img.H }, [img.buf]);
+            });
+        }
+        // Dựng trang -> điểm ảnh RGBA (phần duy nhất bắt buộc chạy ở luồng giao diện)
+        async function ocrRenderRgba(page, rotation, scale) {
+            const vp = page.getViewport({ scale, rotation });
+            const W = Math.max(1, Math.ceil(vp.width)), H = Math.max(1, Math.ceil(vp.height));
+            const canvas = document.createElement('canvas');
+            canvas.width = W; canvas.height = H;
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
+            ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
+            await page.render({ canvasContext: ctx, viewport: vp, intent: 'print' }).promise;
+            const buf = ctx.getImageData(0, 0, W, H).data.buffer;
+            canvas.width = canvas.height = 0;
+            return { W, H, buf };
+        }
+        // Trang nhỏ để dò: { ink (tỉ lệ mực), vertical }
+        async function ocrProbePage(page, rotation, scale) {
+            await ocrWaitIdle();
+            if (ocrImgWorker()) {
+                const r = await ocrImgJob('probe', await ocrRenderRgba(page, rotation, scale));
+                if (r) return r;
+            }
+            const small = await ocrRenderGray(page, rotation, scale);
+            let ink = 0; for (let i = 0; i < small.g.length; i++) if (small.g[i] < 200) ink++;
+            return { ink: ink / small.g.length, vertical: ocrTextIsVertical(small) };
+        }
+        // Trang 300dpi đã làm sạch -> { W, H, pgm }
+        async function ocrPagePgm(page, rotation, scale) {
+            await ocrWaitIdle();
+            if (ocrImgWorker()) {
+                const im = await ocrRenderRgba(page, rotation, scale), W = im.W, H = im.H;
+                const r = await ocrImgJob('clean', im);
+                if (r) return { W, H, pgm: r.pgm };
+            }
+            const im = await ocrRenderGray(page, rotation, scale);
+            const gr = ocrCleanGray(im); im.g = null;
+            return { W: im.W, H: im.H, pgm: ocrBmp(gr, im.W, 0, im.H) };
+        }
+
         // ---------- Dựng ảnh trang + làm sạch ----------
         async function ocrRenderGray(page, rotation, scale) {
             const vp = page.getViewport({ scale, rotation });
@@ -6949,28 +7046,18 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             return ocrWithSlot(async () => {
                 const base = page.rotate || 0;
                 const vp1 = page.getViewport({ scale: 1, rotation: base });
-                const small = await ocrRenderLocked(() => ocrRenderGray(page, base, 1200 / Math.max(vp1.width, vp1.height)));
+                const probe = await ocrRenderLocked(() => ocrProbePage(page, base, 1200 / Math.max(vp1.width, vp1.height)));
                 // Trang trắng / gần như trắng -> bỏ qua, không OCR
-                let ink = 0; for (let i = 0; i < small.g.length; i++) if (small.g[i] < 200) ink++;
-                if (ink < small.g.length * 0.0015) return { rot: base, W: Math.round(vp1.width * 10) / 10, H: Math.round(vp1.height * 10) / 10, words: [] };
-                const vertical = ocrTextIsVertical(small);
+                if (probe.ink < 0.0015) return { rot: base, W: Math.round(vp1.width * 10) / 10, H: Math.round(vp1.height * 10) / 10, words: [] };
+                const vertical = probe.vertical;
                 let scale = OCR_DPI / 72;
                 if (vp1.width * vp1.height * scale * scale > OCR_MAX_PIXELS) scale = Math.sqrt(OCR_MAX_PIXELS / (vp1.width * vp1.height));
                 const tryRot = async extra => {
                     const rot = (base + extra) % 360;
-                    const { img, gray } = await ocrRenderLocked(async () => { const im = await ocrRenderGray(page, rot, scale); const gr = ocrCleanGray(im); im.g = null; return { img: im, gray: gr }; });
+                    const img = await ocrRenderLocked(() => ocrPagePgm(page, rot, scale));
                     // (Chia dải đọc song song làm Tesseract tách dòng bảng kém hơn -> đọc cả trang; tăng tốc bằng cách đọc nhiều trang song song)
-                    const n = 1;
-                    const ov = Math.round(OCR_DPI * 0.55), step = Math.ceil(img.H / Math.max(1, n));
-                    const strips = Array.from({ length: Math.max(1, n) }, (_, i) => {
-                        const core0 = i * step, core1 = Math.min(img.H, (i + 1) * step);
-                        return { core0, core1, y0: Math.max(0, core0 - ov), y1: Math.min(img.H, core1 + ov) };
-                    });
-                    const parts = await Promise.all(strips.map(async (st, i) => {
-                        const r = ocrParseBlocks(await ocrRecognize(ocrBmp(gray, img.W, st.y0, st.y1)), scale, n > 1 ? st : null);
-                        r.words.forEach(w => { w[6] = i * 100000 + w[6]; });
-                        return r;
-                    }));
+                    const parts = [ocrParseBlocks(await ocrRecognize(img.pgm), scale, null)];
+                    img.pgm = null;
                     const words = [].concat(...parts.map(p => p.words));
                     const lineMap = new Map(); words.forEach(w => { if (!lineMap.has(w[6])) lineMap.set(w[6], lineMap.size); w[6] = lineMap.get(w[6]); });
                     if (ocrLooksVietnamese(words.map(w => w[0]))) words.forEach(w => { w[0] = ocrFixWord(w[0]); });
@@ -8177,8 +8264,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
     ws['!rows'] = aoa.map((row, ri) => ({ hpt: ri === 0 ? 22 : Math.max(20, String(row[2]).split('\n').length * 16 + 4) }));
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Spec 1 o');
-    const d = new Date(), pad = n => String(n).padStart(2, '0');
-    XLSX.writeFile(wb, `Spec_1_o_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}.xlsx`);
+    XLSX.writeFile(wb, specExportName('Spec1o', _oneCellRows.map(r => r.model)));
   }
 
   let _specZoom = 1;
