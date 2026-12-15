@@ -2448,7 +2448,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             } catch (e) {}
         }
 
-        const IDX_PREFIX = 'idx5|';   // idx5: chữ giãn ký tự đã được gộp ("M F A" -> "MFA"); chỉ mục cũ tự quét lại
+        const IDX_PREFIX = 'idx6|';   // idx6: giữ chữ in xoay dọc trang (bản cũ bỏ mất)   // idx5: chữ giãn ký tự đã được gộp ("M F A" -> "MFA"); chỉ mục cũ tự quét lại
         let pdfIndex = new Map();               // idxKey -> { sig, pages:[{pageNum, fullText, lowerText}] }
         let indexLoadPromise = Promise.resolve();
         const inflightIndex = new Map();
@@ -2590,7 +2590,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                 const validItems = (content.items || []).filter(item => {
                     if (!item.str || item.str.trim() === '') return true;
                     const x = item.transform[4], y = item.transform[5];
-                    if (Math.abs(item.transform[0]) < 0.01 && Math.abs(item.transform[3]) < 0.01) return false;
+                    if (Math.hypot(item.transform[0], item.transform[1]) < 0.01 && Math.hypot(item.transform[2], item.transform[3]) < 0.01) return false;   // chữ cỡ 0 (ẩn); chữ xoay vẫn giữ
                     if (x < -150 || y < -150 || x > viewport.width + 150 || y > viewport.height + 150) return false;
                     return true;
                 });
@@ -5211,9 +5211,13 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                 const lbl = lineLabelNorm(line, cut);
                 if (COMBO_LABEL_RE.test(lbl)) return true;
                 if (lbl) return false;
-                // không nhãn: nằm ngay dưới 1 dòng tên model / tổ hợp
-                const above = lines[idx - 1];
-                return !!above && above.y - line.y < 30 && above.items.some(it => pdfSpecAnyModelToken(it.text));
+                // không nhãn: nằm ngay dưới 1 dòng tên model / tổ hợp (nhãn "Tổ hợp kết nối" có thể nằm riêng 1 dòng ở giữa)
+                for (let j = idx - 1; j >= 0 && j >= idx - 4; j--) {
+                    const above = lines[j];
+                    if (above.y - line.y > 30) break;
+                    if (above.items.some(it => pdfSpecAnyModelToken(it.text)) || COMBO_LABEL_RE.test(lineLabelNorm(above, cut))) return true;
+                }
+                return false;
             };
             for (let h = 0; h < lines.length; h++) {
                 const headerLine = lines[h];
@@ -5273,7 +5277,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                 const labelZone = line => line.items.filter(item => itemMid(item) < firstCenter - 20 && (item.x + Math.max(item.width, 0.5) <= firstLeft + 6 || item.x < firstLeft - 40 || isUnitTok(item.text)));
                 let outerX = Infinity;
                 for (let r = regionFrom; r <= regionTo; r++) {
-                    const lz = labelZone(lines[r]);
+                    const lz = labelZone(lines[r]).filter(item => !/^\d{1,4}$/.test(String(item.text).trim()));
                     if (lz.length && lines[r].items.length > lz.length) outerX = Math.min(outerX, ...lz.map(item => item.x));
                 }
                 const isUnitText = t => /^(kw|btu\/h|kg|mm|cm|m|a|v|w|hz|%|db\s*\(a\)|dba|db|m[³3]\/(phút|phut|min|h|giờ)|l\/s|cfm|l\/h|kcal\/h|°c\w*|hp|rpm)$/i.test(String(t).trim());
@@ -5322,15 +5326,18 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                     const at = j => lines[j] ? clusterAt(splitLabel(lines[j]).lz, x) : [];
                     if (!at(i).length) return '';
                     const parts = [{ y: lines[i].y, its: at(i) }];
+                    // Nhãn xuống dòng thì phần sau viết thường ("Điện năng" + "tiêu thụ"); viết hoa = nhãn khác ("Công suất sưởi" / "Điện năng")
+                    const startsUpper = its => /^\p{Lu}/u.test(String(its[0] && its[0].text || ''));
                     for (const dir of [-1, 1]) {
-                        let lastY = lines[i].y;
+                        let lastY = lines[i].y, nearIts = at(i);
                         for (let j = i + dir; j >= 0 && j < lines.length; j += dir) {
                             if (Math.abs(lines[j].y - lastY) > 14) break;
                             const its = at(j);
                             if (!its.length) continue;
                             const spj = splitLabel(lines[j]);
                             if (spj.hasValue && !subLabels(spj, x).length) break;   // dòng có giá trị và nhãn riêng -> là dòng khác
-                            parts.push({ y: lines[j].y, its }); lastY = lines[j].y;
+                            if (startsUpper(dir > 0 ? its : nearIts)) break;
+                            parts.push({ y: lines[j].y, its }); lastY = lines[j].y; nearIts = its;
                         }
                     }
                     parts.sort((p, q) => q.y - p.y);
@@ -7225,7 +7232,39 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                     return o.mapBlocks(parsePdfSpecPage(o.items, models, fileName, pageNum, fileKey));
                 }
             }
+            // Bảng in xoay (chữ chạy dọc trang, vd. catalog VRV 2 trang ghép): xoay chữ về nằm ngang rồi mới đọc bảng
+            const rot = pdfSpecTextRotation(items);
+            if (rot) {
+                const fwd = rot === 90 ? (x, y) => [y, -x] : rot === -90 ? (x, y) => [-y, x] : (x, y) => [-x, -y];
+                const back = rot === 90 ? b => [-b[3], b[0], -b[1], b[2]] : rot === -90 ? b => [b[1], -b[2], b[3], -b[0]] : b => [-b[2], -b[3], -b[0], -b[1]];
+                const turned = items.map(it => {
+                    if (!it || !it.transform) return it;
+                    const [nx, ny] = fwd(Number(it.transform[4]), Number(it.transform[5]));
+                    const h = Math.abs(Number(it.height)) || Math.hypot(Number(it.transform[2]), Number(it.transform[3])) || 8;
+                    return { ...it, transform: [h, 0, 0, h, nx, ny] };
+                });
+                return parsePdfSpecPage(turned, models, fileName, pageNum, fileKey).map(bl => {
+                    (bl.rows || []).forEach(r => {
+                        if (r.labelBox) r.labelBox = back(r.labelBox);
+                        if (r.valueBoxes) r.valueBoxes = r.valueBoxes.map(b => b ? back(b) : b);
+                    });
+                    return bl;
+                });
+            }
             return parsePdfSpecPage(items, models, fileName, pageNum, fileKey);
+        }
+        // Hướng chữ chiếm đa số trên trang: 0 (ngang), 90 (chạy lên), -90 (chạy xuống), 180
+        function pdfSpecTextRotation(items) {
+            const cnt = { 0: 0, 90: 0, '-90': 0, 180: 0 };
+            (items || []).forEach(it => {
+                if (!it || !it.transform || !String(it.str || '').trim()) return;
+                const a = Math.atan2(Number(it.transform[1]), Number(it.transform[0])) * 180 / Math.PI;
+                const k = Math.abs(a) < 20 ? 0 : Math.abs(a - 90) < 20 ? 90 : Math.abs(a + 90) < 20 ? -90 : Math.abs(Math.abs(a) - 180) < 20 ? 180 : null;
+                if (k !== null) cnt[k] += String(it.str).length;
+            });
+            const total = cnt[0] + cnt[90] + cnt['-90'] + cnt[180];
+            const best = [90, -90, 180].find(k => cnt[k] > total * 0.6);
+            return best || 0;
         }
 
         // Bấm "🔤 OCR trang này": đọc lại trang đang xem (kể cả trang đã có ít chữ)
