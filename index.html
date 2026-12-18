@@ -1775,7 +1775,12 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                 if (phraseLen) { units.push(words.slice(i, i + phraseLen).join(' ')); i += phraseLen; continue; }
                 const tri = words.slice(i, i + 3).join(' '), duo = words.slice(i, i + 2).join(' ');
                 if (i + 2 < words.length && (hvacPhrases[tri] || (vocab.ready && vocab.phSet.has(tri)))) { units.push(tri); i += 3; }
-                else if (i + 1 < words.length && known(duo)) { units.push(duo); i += 2; }
+                else if (i + 1 < words.length && known(duo)) {
+                    const next = words.slice(i + 1, i + 3).join(' ');
+                    const cnt = p => hvacPhrases[p] ? 1e9 : ((vocab.biMap && vocab.biMap.get(p)) || (vocab.phSet && vocab.phSet.has(p) ? 1 : 0));
+                    if (i + 2 < words.length && !hvacPhrases[duo] && known(next) && cnt(next) > cnt(duo)) { units.push(words[i]); i++; }
+                    else { units.push(duo); i += 2; }
+                }
                 else { units.push(words[i]); i++; }
             }
             return units;
@@ -2227,7 +2232,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
         function renderTermChips(groups) {
             const box = document.getElementById('termChipsBox');
             if (!box) return;
-            window.termChipKeys = [];
+            window.termChipKeys = []; window.termMainUnits = [];
             const rows = [];
             (groups || []).forEach(g => {
                 const best = new Map();
@@ -2244,7 +2249,8 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             if (!lastChipQuery) { box.style.display = 'none'; box.innerHTML = ''; return; }
             let html = `<div class="tc-title">🔎 Đang tìm theo${hasChips ? ' (bấm ✖ để bỏ từ không cần)' : ' (chưa có từ đồng nghĩa nào)'}:</div>`;
             rows.forEach(r => {
-                html += `<div class="tc-row"><span class="term-chip main">${escapeHtml(r.unit)}</span>` +
+                const mi = (window.termMainUnits = window.termMainUnits || []).push(r.unit) - 1;
+                html += `<div class="tc-row"><span class="term-chip main">${escapeHtml(r.unit)}<button type="button" title="Bỏ từ này khỏi ô từ khóa" onclick="removeMainTerm(${mi})">✖</button></span>` +
                     r.chips.map(([k, v]) => {
                         const idx = window.termChipKeys.push(k) - 1;
                         return `<span class="term-chip">${escapeHtml(v)}<button type="button" title="Bỏ từ này khỏi lần tìm" onclick="removeTermChip(${idx})">✖</button></span>`;
@@ -2260,6 +2266,14 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             const key = (window.termChipKeys || [])[idx];
             if (!key) return;
             excludedTermKeys.add(key);
+            searchMain();
+        }
+        function removeMainTerm(idx) {
+            const unit = String((window.termMainUnits || [])[idx] || '').trim();
+            const input = document.getElementById('queryInput');
+            if (!unit || !input) return;
+            const esc = unit.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+            input.value = input.value.replace(new RegExp(esc, 'i'), ' ').replace(/\s+/g, ' ').trim();
             searchMain();
         }
         function restoreTermChips() {
