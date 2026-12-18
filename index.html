@@ -358,7 +358,16 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
         #termChipsBox .tc-title { font-size: 11px; color: #9fb4c4; margin-bottom: 4px; }
         #termChipsBox .tc-row { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-bottom: 4px; }
         #termChipsBox .term-chip { display: inline-flex; align-items: center; gap: 3px; background: #2a3b4a; color: #dfe9f0; border: 1px solid #3c5368; border-radius: 10px; padding: 1px 7px; font-size: 11px; }
-        .doc-chip.exact { border-color: #f6c343 !important; color: #ffe08a !important; font-weight: bold; }
+        .doc-chip.exact { border-color: #9c7f35 !important; color: #e6cf8f !important; font-weight: normal; }
+        .doc-chip { font-weight: normal; }
+        .pmode-bar { display:flex; align-items:center; gap:6px; margin:4px 0 8px; font-size:12px; color:#ccc; }
+        .pmode-bar select { background:#252526; color:#fff; border:1px solid #007acc; border-radius:3px; padding:3px 6px; font-size:12px; }
+        #tabPdf[data-pmode="both"] .psec-model, #tabPdf[data-pmode="both"] .psec-kw,
+        #tabPdf[data-pmode="kw"] .psec-model, #tabPdf[data-pmode="kw"] .psec-both,
+        #tabPdf[data-pmode="model"] .psec-kw, #tabPdf[data-pmode="model"] .psec-both { display:none; }
+        .psec .doc-chip.more { display:none; }
+        .psec.open .doc-chip.more { display:inline-block; }
+        .psec-toggle { background:none; border:1px dashed #666; color:#9cdcfe; border-radius:3px; padding:1px 7px; margin:2px 0; cursor:pointer; font-size:11px; }
         #termChipsBox .tc-exact { margin: 2px 0 4px; font-size: 11px; color: #ffe08a; }
         #termChipsBox .term-chip.exact { background: #6b5310; border-color: #f6c343; color: #fff3c4; font-weight: bold; }
         #termChipsBox .term-chip.main.off { background: #2b3138; border-color: #4a525c; color: #7d8590; text-decoration: line-through; font-weight: normal; }
@@ -4670,6 +4679,16 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                 docTitle.className = 'sec-title';
                 docTitle.textContent = `📚 Model + Từ khóa cùng tài liệu (${Math.min(results.length, MAX_DOCS)}${results.length > MAX_DOCS ? '/' + results.length : ''})`;
                 tabPdf.appendChild(docTitle);
+                const pm = getPreviewMode();
+                tabPdf.setAttribute('data-pmode', pm);
+                const modeBar = document.createElement('div');
+                modeBar.className = 'pmode-bar';
+                modeBar.innerHTML = `Xem trang theo: <select id="previewModeSelect" onchange="setPreviewMode(this.value)">
+                    <option value="both"${pm === 'both' ? ' selected' : ''}>✨ Model + Từ khóa cùng trang</option>
+                    <option value="kw"${pm === 'kw' ? ' selected' : ''}>🔎 Từ khóa ở trang</option>
+                    <option value="model"${pm === 'model' ? ' selected' : ''}>📌 Model ở trang</option></select>
+                    <span style="color:#888;font-size:11px;">(◀ Previous / Next ▶ đi theo mục này)</span>`;
+                tabPdf.appendChild(modeBar);
                 results.slice(0, MAX_DOCS).forEach(res => {
                     const path = res.file.webkitRelativePath || res.file.name;
                     const kwNums = new Set(res.bothPages.map(x => x.page.pageNum));
@@ -4679,20 +4698,16 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                     const primaryIdx = mkHit(res.file, primary.page.pageNum, primary.term);
                     if (firstHit < 0) firstHit = primaryIdx;
 
-                    const modelChips = res.modelPages.slice(0, MAX_CHIPS_MODEL).map(x => {
-                        const idx = mkHit(res.file, x.page.pageNum, x.model.trim().toLowerCase());
-                        return `<button class="doc-chip${kwNums.has(x.page.pageNum) ? ' both' : ''}" onclick="goToPreviewHit(${idx})">tr.${x.page.pageNum}</button>`;
-                    }).join('') + (res.modelPages.length > MAX_CHIPS_MODEL ? ` <span style="color:#888;font-size:11px;">+${res.modelPages.length - MAX_CHIPS_MODEL} trang</span>` : '');
-                    const kwChips = res.kwPages.slice(0, MAX_CHIPS_KW).map(x => {
-                        const idx = mkHit(res.file, x.page.pageNum, x.term);
-                        return `<button class="doc-chip${kwNums.has(x.page.pageNum) ? ' both' : ''}${x.exact ? ' exact' : ''}" ${x.exact ? 'title="Có đúng cụm từ bạn gõ"' : ''} onclick="goToPreviewHit(${idx})">${x.exact ? '★' : ''}tr.${x.page.pageNum}</button>`;
-                    }).join('') + (res.kwPages.length > MAX_CHIPS_KW ? ` <span style="color:#888;font-size:11px;">+${res.kwPages.length - MAX_CHIPS_KW} trang</span>` : '');
-
-                    const MAX_CHIPS_BOTH = 25;
-                    const bothChips = res.bothPages.slice(0, MAX_CHIPS_BOTH).map(x => {
-                        const idx = mkHit(res.file, x.page.pageNum, x.term);
-                        return `<button class="doc-chip both${x.exact ? ' exact' : ''}" ${x.exact ? 'title="Có đúng cụm từ bạn gõ"' : ''} onclick="goToPreviewHit(${idx})">${x.exact ? '★' : ''}tr.${x.page.pageNum}</button>`;
-                    }).join('') + (res.bothPages.length > MAX_CHIPS_BOTH ? ` <span style="color:#888;font-size:11px;">+${res.bothPages.length - MAX_CHIPS_BOTH} trang</span>` : '');
+                    previewHits[primaryIdx].grp = 'primary';
+                    const SHOW = 24;
+                    const chipList = (list, grp, cls, term) => list.map((x, i) => {
+                        const idx = mkHit(res.file, x.page.pageNum, term(x));
+                        previewHits[idx].grp = grp;
+                        return `<button class="doc-chip${cls(x)}${x.exact ? ' exact' : ''}${i >= SHOW ? ' more' : ''}" ${x.exact ? 'title="Có đúng cụm từ bạn gõ"' : ''} onclick="goToPreviewHit(${idx})">${x.exact ? '★' : ''}tr.${x.page.pageNum}</button>`;
+                    }).join('') + (list.length > SHOW ? ` <button type="button" class="psec-toggle" onclick="togglePsec(this, ${list.length - SHOW})">+${list.length - SHOW} trang ▾ mở rộng</button>` : '');
+                    const modelChips = chipList(res.modelPages, 'model', x => kwNums.has(x.page.pageNum) ? ' both' : '', x => x.model.trim().toLowerCase());
+                    const kwChips = chipList(res.kwPages, 'kw', x => kwNums.has(x.page.pageNum) ? ' both' : '', x => x.term);
+                    const bothChips = chipList(res.bothPages, 'both', () => ' both', x => x.term);
 
                     const pg = primary.page;
                     const pgShown = pdfShownText(pg.fullText);
@@ -4713,11 +4728,11 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                         </div>
                         <div class="card-note-badge ${res.bothPages.length ? 'badge-both-exact' : 'badge-both'}">${note}</div>
                         <div style="font-size:10px;color:#888;margin:2px 0 4px;word-break:break-all;">📁 ${escH(path)}</div>
-                        <div style="font-size:11px;color:#aaa;margin-top:4px;">📌 Model${res.nameHit && !res.modelPages.length ? ' (có trong tên file)' : ''} ở trang:</div>
-                        <div>${modelChips || '<span style="color:#666;font-size:11px;">—</span>'}</div>
-                        <div style="font-size:11px;color:#aaa;margin-top:2px;">🔎 Từ khóa ở trang:</div>
-                        <div>${kwChips}</div>
-                        ${res.bothPages.length ? `<div style="font-size:11px;color:#4ade80;margin-top:2px;">✨ Model + Từ khóa cùng 1 trang:</div><div>${bothChips}</div>` : ''}
+                        <div class="psec psec-model"><div style="font-size:11px;color:#aaa;margin-top:4px;">📌 Model${res.nameHit && !res.modelPages.length ? ' (có trong tên file)' : ''} ở trang (${res.modelPages.length}):</div>
+                        <div>${modelChips || '<span style="color:#666;font-size:11px;">—</span>'}</div></div>
+                        <div class="psec psec-kw"><div style="font-size:11px;color:#aaa;margin-top:2px;">🔎 Từ khóa ở trang (${res.kwPages.length}):</div>
+                        <div>${kwChips}</div></div>
+                        <div class="psec psec-both"><div style="font-size:11px;color:#4ade80;margin-top:2px;">✨ Model + Từ khóa cùng 1 trang (${res.bothPages.length}):</div><div>${bothChips || '<span style="color:#666;font-size:11px;">— không có trang nào có cả hai</span>'}</div></div>
                         <div class="card-snippet" style="margin-top:6px;">Trang ${pg.pageNum}: ${snippet}</div>
                         <div class="card-actions"><button class="btn-card btn-card-view" onclick="goToPreviewHit(${primaryIdx})">👁️ Xem trực tiếp (trang ${pg.pageNum})</button></div>`;
                     tabPdf.appendChild(card);
@@ -6457,7 +6472,10 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             previewNavigator.style.display = count && !specActive ? 'flex' : 'none';
             specNavigator.style.display = specActive ? 'flex' : 'none';
             document.querySelector('.pdf-toolbar').classList.toggle('has-spec-nav', specActive);
-            document.getElementById('previewHitCounter').textContent = count ? `${activePreviewHitIndex + 1} / ${count}` : '0 / 0';
+            const visIdx = []; previewHits.forEach((h, i) => { if (previewHitVisible(h)) visIdx.push(i); });
+            let pos = visIdx.indexOf(activePreviewHitIndex);
+            if (pos < 0 && activePreviewHit) pos = visIdx.findIndex(i => previewHits[i].fileKey === activePreviewHit.fileKey && previewHits[i].pageNum === activePreviewHit.pageNum);
+            document.getElementById('previewHitCounter').textContent = visIdx.length ? `${pos >= 0 ? pos + 1 : '–'} / ${visIdx.length}` : (count ? `${activePreviewHitIndex + 1} / ${count}` : '0 / 0');
             document.getElementById('previewPrevBtn').disabled = document.getElementById('previewNextBtn').disabled = count === 0;
             document.getElementById('pdfSpecToolbarCounter').textContent = specRows.length
                 ? `${Math.max(activePdfSpecRowIndex, 0) + 1} / ${specRows.length}` : '0 / 0';
@@ -6664,10 +6682,39 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             }
         }
 
+        function getPreviewMode() { try { const v = localStorage.getItem('hvacPreviewMode'); return v === 'kw' || v === 'model' ? v : 'both'; } catch (e) { return 'both'; } }
+        function previewHitVisible(h) {
+            if (!h || !h.grp) return true;               // kết quả khác (Office, tìm không model)
+            if (h.grp === 'primary') return false;
+            return h.grp === getPreviewMode();
+        }
+        function setPreviewMode(v) {
+            try { localStorage.setItem('hvacPreviewMode', v); } catch (e) {}
+            const tab = document.getElementById('tabPdf');
+            if (tab) tab.setAttribute('data-pmode', v);
+            const first = previewHits.findIndex(h => h && h.grp === v);
+            if (first >= 0) goToPreviewHit(first); else syncPreviewNavigator();
+        }
+        function togglePsec(btn, n) {
+            const sec = btn.closest('.psec');
+            const open = sec.classList.toggle('open');
+            btn.textContent = open ? '▴ thu gọn' : `+${n} trang ▾ mở rộng`;
+        }
         function navigatePreviewHit(direction, first = false) {
             if (!previewHits.length) return;
-            const index = first ? 0 : activePreviewHitIndex + direction;
-            goToPreviewHit(index);
+            const n = previewHits.length;
+            if (first) { const f = previewHits.findIndex(previewHitVisible); goToPreviewHit(f >= 0 ? f : 0); return; }
+            let i = activePreviewHitIndex;
+            // đang ở trang đại diện của 1 tài liệu -> bước kế là trang cùng tài liệu trong mục đang chọn
+            if (previewHits[i] && previewHits[i].grp === 'primary' && direction > 0) {
+                const cur = previewHits[i];
+                const j = previewHits.findIndex((h, k) => k > i && previewHitVisible(h) && h.fileKey === cur.fileKey && h.pageNum === cur.pageNum);
+                if (j >= 0) i = j;
+            }
+            for (let step = 0; step < n; step++) {
+                i = (i + direction + n) % n;
+                if (previewHitVisible(previewHits[i])) { goToPreviewHit(i); return; }
+            }
         }
 
         async function openPdfResult(fileName, pageNum) {
