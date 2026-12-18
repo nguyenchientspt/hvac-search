@@ -361,6 +361,8 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
         .doc-chip.exact { border-color: #f6c343 !important; color: #ffe08a !important; font-weight: bold; }
         #termChipsBox .tc-exact { margin: 2px 0 4px; font-size: 11px; color: #ffe08a; }
         #termChipsBox .term-chip.exact { background: #6b5310; border-color: #f6c343; color: #fff3c4; font-weight: bold; }
+        #termChipsBox .term-chip.main.off { background: #2b3138; border-color: #4a525c; color: #7d8590; text-decoration: line-through; font-weight: normal; }
+        #termChipsBox .term-chip.main.off button { color: #8fd18f; text-decoration: none; }
         #termChipsBox .term-chip.main { background: #1f5f8b; border-color: #2d7db5; font-weight: bold; color: #fff; }
         #termChipsBox .term-chip button { background: transparent; border: none; color: #ff8a80; cursor: pointer; padding: 0 2px; font-size: 11px; line-height: 1; }
         #termChipsBox .term-chip button:hover { color: #fff; background: #c53030; border-radius: 50%; }
@@ -1305,6 +1307,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             return null;
         }
 
+        let excludedUnitKeys = new Set();   // ý tách riêng người dùng đã bỏ (cụm nguyên văn vẫn giữ)
         let excludedTermKeys = new Set();   // từ đồng nghĩa người dùng đã bỏ (khóa không dấu)
         let lastChipQuery = '';
         function termKey(t) { return removeVietnameseTones(String(t || '').toLowerCase()).trim(); }
@@ -1759,6 +1762,16 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             if (fix && fix !== trimmed) list.unshift({ t: fix, kind: 'fix' });
             [...gl].reverse().forEach(g => { if (g.t !== trimmed) list.unshift(g); });   // bản dịch tiếng Anh lên đầu (giữ thứ tự: wire size trước)
             return list;
+        }
+
+        async function effectiveQueryTerms(query) {
+            const all = (await expandBilingualTermsFast(query)).map(x => String(x).toLowerCase());
+            if (!excludedUnitKeys.size) return all;
+            const clean = String(query || '').toLowerCase().replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
+            const keep = new Set([clean, removeVietnameseTones(clean)]);
+            const active = splitQueryUnits(query).filter(u => !excludedUnitKeys.has(termKey(u)));
+            if (active.length === 1) (await expandBilingualTermsFast(active[0])).forEach(x => keep.add(String(x).toLowerCase()));
+            return [...keep].filter(x => x && x.length >= 2);
         }
 
         // Tách câu gõ tự nhiên thành các ý (cụm từ có trong tài liệu được giữ nguyên, bỏ từ nối)
@@ -2246,7 +2259,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                     const cur = best.get(k);
                     if (!cur || (cur === k && v !== k)) best.set(k, v);   // ưu tiên bản có dấu
                 });
-                rows.push({ unit: g.unit, chips: [...best] });
+                rows.push({ unit: g.unit, chips: [...best], off: !!g.off });
             });
             const hasChips = rows.some(r => r.chips.length);
             if (!lastChipQuery) { box.style.display = 'none'; box.innerHTML = ''; return; }
@@ -2256,13 +2269,14 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             }
             rows.forEach(r => {
                 const mi = (window.termMainUnits = window.termMainUnits || []).push(r.unit) - 1;
-                html += `<div class="tc-row"><span class="term-chip main">${escapeHtml(r.unit)}<button type="button" title="Bỏ từ này khỏi ô từ khóa" onclick="removeMainTerm(${mi})">✖</button></span>` +
+                if (r.off) { html += `<div class="tc-row"><span class="term-chip main off" title="Đã bỏ ý này (cụm nguyên văn vẫn tìm)">${escapeHtml(r.unit)}<button type="button" title="Tìm lại ý này" onclick="restoreMainTerm(${mi})">↺</button></span></div>`; return; }
+                html += `<div class="tc-row"><span class="term-chip main">${escapeHtml(r.unit)}<button type="button" title="Bỏ ý này (cụm nguyên văn vẫn giữ)" onclick="removeMainTerm(${mi})">✖</button></span>` +
                     r.chips.map(([k, v]) => {
                         const idx = window.termChipKeys.push(k) - 1;
                         return `<span class="term-chip">${escapeHtml(v)}<button type="button" title="Bỏ từ này khỏi lần tìm" onclick="removeTermChip(${idx})">✖</button></span>`;
                     }).join('') + '</div>';
             });
-            if (excludedTermKeys.size) html += `<div class="tc-restore">Đã bỏ ${excludedTermKeys.size} từ · <a href="#" onclick="restoreTermChips(); return false;">Khôi phục tất cả</a></div>`;
+            if (excludedTermKeys.size + excludedUnitKeys.size) html += `<div class="tc-restore">Đã bỏ ${excludedTermKeys.size + excludedUnitKeys.size} từ · <a href="#" onclick="restoreTermChips(); return false;">Khôi phục tất cả</a></div>`;
             html += `<div class="tc-teach"><input id="teachInput" type="text" placeholder="Dạy tool: từ đồng nghĩa cho “${escapeHtml(glossaryKey(lastChipQuery))}” (vd: refnet, refnet joint)" onkeydown="if(event.key==='Enter'){event.preventDefault();teachTerm();}"><button type="button" onclick="teachTerm()">➕ Thêm</button></div>`;
             html += `<div class="tc-restore"><a href="#" onclick="openGlossaryManager(); return false;">📘 Từ điển của tôi (${Object.keys(customGlossary).length}${Object.keys(folderGlossary).length ? ' + ' + Object.keys(folderGlossary).length + ' dùng chung' : ''})</a></div>`;
             box.innerHTML = html;
@@ -2278,12 +2292,17 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             const unit = String((window.termMainUnits || [])[idx] || '').trim();
             const input = document.getElementById('queryInput');
             if (!unit || !input) return;
-            const esc = unit.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
-            input.value = input.value.replace(new RegExp(esc, 'i'), ' ').replace(/\s+/g, ' ').trim();
+            excludedUnitKeys.add(termKey(unit));
+            searchMain();
+        }
+        function restoreMainTerm(idx) {
+            const unit = String((window.termMainUnits || [])[idx] || '').trim();
+            if (!unit) return;
+            excludedUnitKeys.delete(termKey(unit));
             searchMain();
         }
         function restoreTermChips() {
-            excludedTermKeys.clear();
+            excludedTermKeys.clear(); excludedUnitKeys.clear();
             searchMain();
         }
 
@@ -3987,7 +4006,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
 
             const hasModelFilter = activeModels.length > 0;
             const modelMatchers = activeModels.map(m => buildModelMatchers(m)).filter(Boolean);
-            const queryTerms = await expandBilingualTermsFast(queryPdf);
+            const queryTerms = await effectiveQueryTerms(queryPdf);
             const exactFullQuery = queryPdf.toLowerCase().trim();
             const cleanQuery = exactFullQuery.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
 
@@ -4512,20 +4531,23 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                 activeModels = models;
                 recordSearchHistory(models, query);
 
-                if (lastChipQuery !== query) { excludedTermKeys.clear(); lastChipQuery = query; }   // đổi từ khóa -> bỏ danh sách từ đã loại
-                const queryTerms = (await expandBilingualTermsFast(query)).map(x => String(x).toLowerCase());
+                if (lastChipQuery !== query) { excludedTermKeys.clear(); excludedUnitKeys.clear(); lastChipQuery = query; }   // đổi từ khóa -> bỏ danh sách từ đã loại
+                const queryTerms = await effectiveQueryTerms(query);
                 // Câu có nhiều ý ("co2 kết nối"): trang chứa đủ các ý (mỗi ý hoặc từ đồng nghĩa của nó) cũng được tính
                 const queryUnits = splitQueryUnits(query);
-                let unitVariants = [];
+                let allUnitVariants = [];
                 if (queryUnits.length >= 2) {
-                    unitVariants = (await Promise.all(queryUnits.map(u => expandBilingualTermsFast(u))))
+                    allUnitVariants = (await Promise.all(queryUnits.map(u => expandBilingualTermsFast(u))))
                         .map(list => [...new Set(list.map(x => String(x).toLowerCase()))].filter(x => x.length >= 2));
                 }
+                // ý đã bỏ (✖) không tính khi ghép các ý; còn < 2 ý thì chỉ dùng cụm nguyên văn + ý còn lại
+                let unitVariants = allUnitVariants.filter((_, i) => !excludedUnitKeys.has(termKey(queryUnits[i])));
+                if (unitVariants.length < 2) unitVariants = [];
                 const exactFull = query.toLowerCase().trim();
                 const cleanQuery = exactFull.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
                 const modelMatchers = models.map(m => ({ m, mm: buildModelMatchers(m) })).filter(x => x.mm);
-                renderTermChips(unitVariants.length >= 2
-                    ? queryUnits.map((u, i) => ({ unit: u, variants: unitVariants[i] }))
+                renderTermChips(allUnitVariants.length >= 2
+                    ? queryUnits.map((u, i) => ({ unit: u, variants: allUnitVariants[i], off: excludedUnitKeys.has(termKey(u)) }))
                     : [{ unit: cleanQuery, variants: queryTerms }]);
 
                 activeHighlightTerms = [...new Set([
