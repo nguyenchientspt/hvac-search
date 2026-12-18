@@ -358,6 +358,9 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
         #termChipsBox .tc-title { font-size: 11px; color: #9fb4c4; margin-bottom: 4px; }
         #termChipsBox .tc-row { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-bottom: 4px; }
         #termChipsBox .term-chip { display: inline-flex; align-items: center; gap: 3px; background: #2a3b4a; color: #dfe9f0; border: 1px solid #3c5368; border-radius: 10px; padding: 1px 7px; font-size: 11px; }
+        .doc-chip.exact { border-color: #f6c343 !important; color: #ffe08a !important; font-weight: bold; }
+        #termChipsBox .tc-exact { margin: 2px 0 4px; font-size: 11px; color: #ffe08a; }
+        #termChipsBox .term-chip.exact { background: #6b5310; border-color: #f6c343; color: #fff3c4; font-weight: bold; }
         #termChipsBox .term-chip.main { background: #1f5f8b; border-color: #2d7db5; font-weight: bold; color: #fff; }
         #termChipsBox .term-chip button { background: transparent; border: none; color: #ff8a80; cursor: pointer; padding: 0 2px; font-size: 11px; line-height: 1; }
         #termChipsBox .term-chip button:hover { color: #fff; background: #c53030; border-radius: 50%; }
@@ -2248,6 +2251,9 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             const hasChips = rows.some(r => r.chips.length);
             if (!lastChipQuery) { box.style.display = 'none'; box.innerHTML = ''; return; }
             let html = `<div class="tc-title">🔎 Đang tìm theo${hasChips ? ' (bấm ✖ để bỏ từ không cần)' : ' (chưa có từ đồng nghĩa nào)'}:</div>`;
+            if (rows.length >= 2 && lastChipQuery.trim().includes(' ')) {
+                html += `<div class="tc-exact">★ Cụm nguyên văn (ưu tiên lên đầu): <span class="term-chip exact">${escapeHtml(lastChipQuery.trim())}</span></div><div class="tc-exact" style="color:#9fb3c8;">và các ý tách riêng:</div>`;
+            }
             rows.forEach(r => {
                 const mi = (window.termMainUnits = window.termMainUnits || []).push(r.unit) - 1;
                 html += `<div class="tc-row"><span class="term-chip main">${escapeHtml(r.unit)}<button type="button" title="Bỏ từ này khỏi ô từ khóa" onclick="removeMainTerm(${mi})">✖</button></span>` +
@@ -4560,7 +4566,8 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                         if (!p || !p.lowerText) continue;
                         if (!docLangAllows(file, p)) continue;
                         const mHit = modelMatchers.find(x => x.mm.test(p.lowerText, ''));
-                        const hasClean = !!cleanQuery && p.lowerText.includes(cleanQuery);
+                        const flat = p._flat && p._flatLen === p.lowerText.length ? p._flat : (p._flat = p.lowerText.replace(/\s+/g, ' '), p._flatLen = p.lowerText.length, p._flat);
+                        const hasClean = !!cleanQuery && (p.lowerText.includes(cleanQuery) || flat.includes(cleanQuery));
                         const hasExact = hasClean || (!!exactFull && p.lowerText.includes(exactFull));
                         const mt = queryTerms.filter(x => p.lowerText.includes(x));
                         let andTerm = '';
@@ -4569,9 +4576,10 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                             if (hits.every(Boolean)) andTerm = hits.slice().sort((a, b) => b.length - a.length)[0];
                         }
                         if (mHit) modelPages.push({ page: p, model: mHit.m });
-                        if (hasExact || mt.length || andTerm) kwPages.push({ page: p, term: hasClean ? cleanQuery : (mt[0] || andTerm || cleanQuery) });
+                        if (hasExact || mt.length || andTerm) kwPages.push({ page: p, exact: hasClean && cleanQuery.includes(' '), term: hasClean ? cleanQuery : (mt[0] || andTerm || cleanQuery) });
                     }
                     const hasModel = modelPages.length > 0 || !!nameHit;
+                    kwPages.sort((a, b) => (b.exact ? 1 : 0) - (a.exact ? 1 : 0));
                     if (hasModel && kwPages.length) {
                         const modelNums = new Set(modelPages.map(x => x.page.pageNum));
                         const bothPages = kwPages.filter(x => modelNums.has(x.page.pageNum));
@@ -4580,7 +4588,8 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                         results.push({
                             file, modelPages, kwPages, bothPages, modelNames, nameHit: !!nameHit,
                             totalPages: (pages || []).length,
-                            score: 4000 + bothPages.length * 100 + Math.min(kwPages.length, 50) + (nameHit ? 200 : 0)
+                            exactCount: kwPages.filter(x => x.exact).length,
+                            score: 4000 + (bothPages.some(x => x.exact) ? 3000 : kwPages.some(x => x.exact) ? 1500 : 0) + bothPages.length * 100 + Math.min(kwPages.length, 50) + (nameHit ? 200 : 0)
                         });
                     } else if (hasModel) {
                         stats.modelOnly++;
@@ -4654,13 +4663,13 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                     }).join('') + (res.modelPages.length > MAX_CHIPS_MODEL ? ` <span style="color:#888;font-size:11px;">+${res.modelPages.length - MAX_CHIPS_MODEL} trang</span>` : '');
                     const kwChips = res.kwPages.slice(0, MAX_CHIPS_KW).map(x => {
                         const idx = mkHit(res.file, x.page.pageNum, x.term);
-                        return `<button class="doc-chip${kwNums.has(x.page.pageNum) ? ' both' : ''}" onclick="goToPreviewHit(${idx})">tr.${x.page.pageNum}</button>`;
+                        return `<button class="doc-chip${kwNums.has(x.page.pageNum) ? ' both' : ''}${x.exact ? ' exact' : ''}" ${x.exact ? 'title="Có đúng cụm từ bạn gõ"' : ''} onclick="goToPreviewHit(${idx})">${x.exact ? '★' : ''}tr.${x.page.pageNum}</button>`;
                     }).join('') + (res.kwPages.length > MAX_CHIPS_KW ? ` <span style="color:#888;font-size:11px;">+${res.kwPages.length - MAX_CHIPS_KW} trang</span>` : '');
 
                     const MAX_CHIPS_BOTH = 25;
                     const bothChips = res.bothPages.slice(0, MAX_CHIPS_BOTH).map(x => {
                         const idx = mkHit(res.file, x.page.pageNum, x.term);
-                        return `<button class="doc-chip both" onclick="goToPreviewHit(${idx})">tr.${x.page.pageNum}</button>`;
+                        return `<button class="doc-chip both${x.exact ? ' exact' : ''}" ${x.exact ? 'title="Có đúng cụm từ bạn gõ"' : ''} onclick="goToPreviewHit(${idx})">${x.exact ? '★' : ''}tr.${x.page.pageNum}</button>`;
                     }).join('') + (res.bothPages.length > MAX_CHIPS_BOTH ? ` <span style="color:#888;font-size:11px;">+${res.bothPages.length - MAX_CHIPS_BOTH} trang</span>` : '');
 
                     const pg = primary.page;
