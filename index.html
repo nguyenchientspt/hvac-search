@@ -422,6 +422,12 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                 <option value="ALL">🗂️ -- Tất cả PDF --</option>
             </select>
 
+            <select id="docLangSelect" class="doc-type-dropdown" onchange="onDocLangChange()" title="Chỉ tìm và trích spec trong tài liệu PDF bằng ngôn ngữ này (tool tự nhận ngôn ngữ theo nội dung file)">
+                <option value="all">🌐 Tiếng Việt + Tiếng Anh</option>
+                <option value="vi">Chỉ tài liệu Tiếng Việt</option>
+                <option value="en">Chỉ tài liệu Tiếng Anh</option>
+            </select>
+
             <button class="btn-upload" id="btnFolderTree" onclick="openFolderTreeDialog()" disabled style="background:#6b4fa0; font-weight:bold;" title="Mở cửa sổ chọn thư mục kiểu File Explorer: TÍCH chọn nhiều thư mục con cần tra cứu, BỎ TÍCH để loại thư mục khỏi phần tìm kiếm (áp dụng cho cả PDF và file Office). Tích thư mục cha sẽ chọn luôn toàn bộ thư mục con bên trong.">🗂️ Chọn thư mục con</button>
         </div>
         <div style="display:flex; align-items:center; gap:10px;">
@@ -2455,6 +2461,72 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
         let workerPool = null, workerCursor = 0;
 
         function fileIdxKey(f) { return IDX_PREFIX + (f.webkitRelativePath || f.name); }
+
+        // ===== Ngôn ngữ tài liệu (Tiếng Việt / Tiếng Anh / cả hai) =====
+        const DOC_LANG_KEY = 'hvacDocLang';
+        function getDocLang() { try { const v = localStorage.getItem(DOC_LANG_KEY); return v === 'vi' || v === 'en' ? v : 'all'; } catch (e) { return 'all'; } }
+        function onDocLangChange() {
+            const el = document.getElementById('docLangSelect');
+            try { localStorage.setItem(DOC_LANG_KEY, el.value); } catch (e) {}
+            _fileLangCache.clear();
+            // đang có kết quả tìm -> tìm lại theo ngôn ngữ mới
+            const q = (document.getElementById('queryInput') || {}).value || '';
+            if ((typeof getActiveSearchModels === 'function' && getActiveSearchModels().length) || q.trim()) { try { searchMain(); } catch (e) {} }
+        }
+        document.addEventListener('DOMContentLoaded', () => { const el = document.getElementById('docLangSelect'); if (el) el.value = getDocLang(); });
+        const VI_CHAR_RE = /[ăâđêôơưàáạảãằắặẳẵầấậẩẫèéẹẻẽềếệểễìíịỉĩòóọỏõồốộổỗờớợởỡùúụủũừứựửữỳýỵỷỹ]/g;
+        const EN_FUNC_RE = /\b(the|and|of|with|for|is|are|to|in|on|by|from|at|or|be|not|when|which|this|that|please|must|should|may|can|use|only)\b/g;
+        // 'vi' | 'en' | 'both' | 'unk' (quá ít chữ, vd. trang chỉ có bảng số)
+        function pageLang(p) {
+            const t = pdfShownText(String((p && (p.lowerText || p.fullText)) || '')).toLowerCase();
+            if (p && p._langLen === t.length) return p._lang;
+            const letters = (t.match(/\p{L}/gu) || []).length;
+            let lang = 'unk';
+            if (letters >= 60) {
+                const vi = (t.match(VI_CHAR_RE) || []).length / letters;
+                const words = (t.match(/\p{L}+/gu) || []).length || 1;
+                const en = (t.match(EN_FUNC_RE) || []).length / words;
+                if (vi >= 0.04) lang = en >= 0.06 ? 'both' : 'vi';
+                else if (vi < 0.015) lang = 'en';
+                else lang = en >= 0.06 ? 'en' : 'unk';
+            }
+            if (p) { p._lang = lang; p._langLen = t.length; }
+            return lang;
+        }
+        // Ngôn ngữ cả file: đa số trang; file song ngữ thật sự -> 'mixed' (xét từng trang)
+        const _fileLangCache = new Map();
+        function fileLang(file) {
+            const key = file.webkitRelativePath || file.name;
+            const entry = pdfIndex.get(fileIdxKey(file));
+            const pages = (entry && entry.pages) || [];
+            const sig = pages.reduce((a, p) => a + ((p && p.fullText) || '').length, 0);
+            const c = _fileLangCache.get(key);
+            if (c && c.sig === sig) return c.lang;
+            const n = { vi: 0, en: 0, both: 0 };
+            pages.forEach(p => { const l = pageLang(p); if (l in n) n[l]++; });
+            const known = n.vi + n.en + n.both;
+            let lang = 'unk';
+            if (known) {
+                if (n.both >= known * 0.5) lang = 'both';
+                else if (n.vi && n.en && Math.min(n.vi, n.en) >= known * 0.25) lang = 'mixed';
+                else lang = n.vi >= n.en ? 'vi' : 'en';
+            }
+            if (lang === 'unk') {   // không đủ chữ -> đoán theo tên file (…-VI.pdf, …_EN.pdf)
+                const nm = String(file.name || '').replace(/\.[^.]+$/, '');
+                if (/(^|[-_ .()])(vi|vn|vie|viet)([-_ .()]|$)/i.test(nm)) lang = 'vi';
+                else if (/(^|[-_ .()])(en|eng|english)([-_ .()]|$)/i.test(nm)) lang = 'en';
+            }
+            _fileLangCache.set(key, { sig, lang });
+            return lang;
+        }
+        function docLangAllows(file, page) {
+            const mode = getDocLang();
+            if (mode === 'all' || !file) return true;
+            let lang = fileLang(file);
+            if (lang === 'mixed') { lang = pageLang(page); if (lang === 'unk') return true; }
+            if (lang === 'unk' || lang === 'both') return true;
+            return lang === mode;
+        }
         function fileSig(f) { return `${f.size || 0}_${f.lastModified || 0}`; }
         function legacyIdxKey(f) { return `${f.name}_${f.size || 0}_${f.lastModified || 0}_v3_CleanGhost`; }
         function hasIndex(f) { const e = pdfIndex.get(fileIdxKey(f)); return !!(e && e.sig === fileSig(f)); }   // trang ảnh chưa OCR: OCR nền riêng (runBackgroundOcr)
@@ -3931,6 +4003,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
             // ---- Kiểm tra 1 trang có khớp không (trả về null nếu không) ----
             const matchPage = (file, pageData) => {
                 if (!pageData || !pageData.lowerText) return null;
+                if (!docLangAllows(file, pageData)) return null;
         // 1. Kiểm tra Model xuất hiện trên trang này
         const matchedModelOnThisPage = (modelPairs.find(x => x.mm.test(pageData.lowerText, '')) || {}).m;
         const isModelOnPage = !!matchedModelOnThisPage;
@@ -4471,6 +4544,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                     const modelPages = [], kwPages = [];
                     for (const p of (pages || [])) {
                         if (!p || !p.lowerText) continue;
+                        if (!docLangAllows(file, p)) continue;
                         const mHit = modelMatchers.find(x => x.mm.test(p.lowerText, ''));
                         const hasClean = !!cleanQuery && p.lowerText.includes(cleanQuery);
                         const hasExact = hasClean || (!!exactFull && p.lowerText.includes(exactFull));
@@ -5851,6 +5925,7 @@ var XLSX={};function make_xlsx_lib(a){a.version="0.18.5",a.style_version="1.2.0"
                             const pages = await ensureFileIndexed(file, { shouldStop: () => cancelScanRequested });
                             if (!pages || cancelScanRequested) return;
                             const hits = pages.filter(page => {
+                                if (!docLangAllows(file, page)) return false;
                                 const pageText = page.lowerText || page.fullText || '';
                                 return modelMatchers.some(matcher => matcher.test(pageText, ''));
                             });
